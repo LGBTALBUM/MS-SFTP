@@ -1,0 +1,24 @@
+name: Security regression
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Security tests
+        shell: pwsh
+        run: ./tests/Run-SecurityTests.ps1
+      - name: Dependency audit
+        run: dotnet package list MS-SFTP.csproj --vulnerable --include-transitive

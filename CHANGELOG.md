@@ -1,0 +1,284 @@
+# MS SFTP — 歷史版本記錄 / Historical development notes
+
+以下保留各版當時的說明與測試狀態，並非 v1.0.0 的現行操作指南。現行功能與限制以 README.md 為準。
+
+---
+
+# MS SFTP v0.10.1 — Adaptive Transfer & Traffic-aware Verification (experimental)
+
+以 v0.10.0 Hotfix 2 為基礎；保留安全強化、原生窗口、四語系及 Streaming Virtual File。
+
+## 連線調度
+
+- 控制台「自適應連線」預設啟用；上傳/下載連線數為上限。SFTP 由最多 4 條開始，約每 5 秒以傳輸進度取樣，逐步 +2 試探；改善不到 5% 時回退，遇暫時性網路錯誤降低並行度。不以單線低於 10 Mbps 作為斷線條件。取消勾選即固定並行數；控制連線另計。一般傳輸分批建立 SSH，60 秒 SFTP 操作逾時；辨識到的暫時性 SSH/Socket/Timeout 錯誤重排失敗區塊、退避並重試，最多 5 次嘗試（含第一次），不吞掉 Host Key、權限、磁碟、資料完整性或取消錯誤。重試預算耗盡仍停止該檔案；不宣稱所有錯誤皆可恢復。
+- Streaming Drag-out 的窗口仍最多 64 MiB、16 條資料連線，依自適應策略限制同時讀取 Worker，暫時性錯誤重連後重讀該段；直到整個窗口成功才交付。沒有完整檔案磁碟暫存的行為不變。
+
+## SHA-256 選項
+
+- 不勾 SHA-256：一般複製僅做原有長度、來源狀態等檢查；SSH/TLS 仍提供原有傳輸保護。Shift 移動仍強制驗證，僅限原有安全策略允許的 SFTP 上傳。
+- 勾 SHA-256、未勾「伺服器端 SHA-256（省流量）」：沿用完整回讀驗證。SFTP 改以配置的下載連線數（最多 16）並行讀回，使用最多 16 MiB 資料窗口依序合成標準整檔 SHA-256；不另外保存完整驗證副本。Log 顯示預期與實際回讀 payload，重試可能增加流量。回讀驗證的 Worker 計數與原傳輸監視器未合併，故原傳輸速率不代表驗證速率。SMB/FTP/WebDAV 完整回讀仍沿用原路徑。
+- 同時勾 SHA-256 及「伺服器端 SHA-256（省流量）」：明確授權 SSH exec（SFTP）或 FTP SHA-256 checksum。SFTP 用既有 Host Key pin 另開 SSH 連線執行 sha256sum；常見絕對檔名以保守字元白名單直接傳遞，適配 POSIX/OpenSSH 與 SFTPGo；特殊字元以八進位 UTF-8 編碼組成 POSIX 命令（不適用 SFTPGo 特殊檔名，拒絕控制字元），回應須符合精確 SHA-256 格式及預期檔名。上傳前用本次唯一空暫存檔探測，不傳輸大檔即能發現不支援；FTP/FTPS 先檢查 HASH SHA-256/XSHA256 能力，並驗證回傳演算法。伺服器讀取資料並只回傳摘要及少量協定資訊，客戶端不額外下載檔案。伺服器可能仍需讀取雲端後端及計入自己的下載配額。SSH Shell 與 SFTP 命名空間不同或沒有 hash 命令、SMB/WebDAV 無可用標準 SHA-256 介面時，會失敗，不默默回讀或降級。若驗證失敗，目的暫存檔盡力清除，來源保留；安全移動的最終路徑仍另行驗證，才允許以同一 Handle 刪除來源。信任伺服器並不等於證明資料永久保存。伺服器端模式預設不勾，以維持舊伺服器相容性及避免未經使用者選擇便執行 SSH 命令。
+- 啟用任何 SHA-256 時，外部 Virtual File 仍使用完整磁碟暫存，不能在 Explorer 已接收資料後才宣稱核驗成功。未驗證的直接串流保留。
+
+## 測試
+
+```powershell
+dotnet restore
+dotnet build
+& .\tests\Run-SecurityTests.ps1
+```
+
+新增 C# 政策、區塊所有權及 SHA-256 命令/回應格式測試。已執行 Node.js 2,000 組前端測試、四語系（278 keys）及 XML 檢查；以 Linux POSIX shell 驗證特殊檔名編碼能計算正確摘要。尚未在 Windows 編譯執行本版，亦未實測 SSH/FTP 伺服器及故障注入。建議非重要檔案回歸測試；測試項目詳見 SECURITY-TESTS.md。
+
+---
+
+# MS SFTP v0.10.0 — Streaming Virtual File (experimental)
+
+以已實機初測的 v0.9.4 為基礎。SFTP / SMB 已知長度的遠端一般檔案，未啟用 SHA-256 時預設直接以 `TYMED_ISTREAM` 交付 Windows Shell，無需完整磁碟暫存。一般上傳/下載、Shift Move、安全強化、四語系、舊相容模式保持原有程式路徑。
+
+- SFTP 每個讀取窗口由獨立 SSH 連線並行填充，連線在同一檔案內重用。使用下載連線數（本模式最多 16）及 Chunk 設定（每段最多 8 MiB，再按總容量縮小）。所有檔案、IStream Clone 共用一個最多 64 MiB 的資料窗口；不是整個行程記憶體上限。SMB 使用一條 OS 檔案讀取串流。切換檔案或跨窗口 Seek 會丟棄/重讀窗口；不保證峰值速度與一般落盤傳輸一致。
+- 支援 64-bit Seek、Stat、Clone、CopyTo、EOF S_FALSE，串流唯讀。依舊使用 Async OLE lifecycle / watchdog；Read 回呼納入 active 計數，所有背景回呼只送佇列而不碰 WebView2。目標不呼叫 EndOperation 時仍有 watchdog；同步/STA 呼叫仍可能阻塞 UI。實際 COM ABI、Explorer 相容性待 Windows 測試。
+- 直接串流不使用 Drag Cache 容量預檢，但仍限制 MaximumFileBytes 且有 session deadline。目的磁碟空間、寫入失敗、部分檔案清理、MOTW 由接收端處理。來源大小和可用修改時間在讀取窗口前後核對，但不是伺服器快照，也不是 SHA-256 驗證；遠端原檔永不自動刪除。
+- FTP/FTPS/WebDAV、未知長度、啟用 SHA-256 或進階設定關閉串流，一律使用 v0.9.4 的完整暫存流程；仍有 Cache 容量限制。若 Shell 目標不接受直接串流，手動「相容模式暫存」或關閉串流後重試，不在已開始的 OLE 操作中自動改變模式。
+- 不新增 GUI 設定。關閉程式後，在 `%LOCALAPPDATA%\MS-SFTP\transfer-limits.json` 合併 `"StreamingDragExport": false` 可停用，預設 true。Drag Cache 路徑與容量依舊在該 JSON 中設定。
+
+```powershell
+dotnet restore
+dotnet build
+dotnet run
+& .\tests\Run-SecurityTests.ps1
+```
+
+已執行 Node.js 前端測試及四語系一致性、專案 XML、ZIP 檢查；尚無 Windows/.NET SDK，因此新增的 C# 串流回歸測試未執行，也未實測 Windows Shell。先以非重要檔案及不同大小、Seek/Clone、取消、故障、Cache 滿、SHA-256 相容模式進行驗證。詳見 SECURITY-TESTS.md。
+
+---
+
+# MS SFTP v0.9.4 — Security Regression Edition
+
+本版以 v0.9.3 為基礎，保留 GUI、四語系、協定及傳輸功能。新增獨立 Windows 安全回歸測試專案與 Node.js 前端測試，不需額外的測試框架套件。修正 COM 格式列舉器對負數計數、過短陣列的處理，並鎖定列舉位置。尚未進行 Windows 實際編譯或執行原生測試。
+
+```powershell
+& .\tests\Run-SecurityTests.ps1
+```
+
+可分開執行 `node tests/frontend-tests.cjs` 和 `dotnet run --project tests/MS-SFTP.SecurityTests.csproj -c Release -- 9471`。詳細覆蓋範圍、環境需求及限制見 `tests/README.md`。下方為歷史版本說明。
+
+---
+
+# MS SFTP v0.9.3 — Defence in Depth
+
+本版基於已由使用者初步測試的 v0.9.1，保留四語系、Shift Move 安全限制、Bridge 權限及多 TCP 傳輸。以下新增措施尚未經 Windows 動態驗證；歷史說明與本節相衝突時以本節為準。
+
+## OLE watchdog（MS-006）
+
+- `VirtualFileDrop` 新增失效狀態與單調時鐘。DoDragDrop 返回後，若沒有進行中的 FileContents 回呼，且目標未呼叫 EndOperation，等待 `OleEndWaitSeconds` 後拒絕新內容請求，取消 session。預設 1800 秒（30 分鐘），刻意留較多時間給 Explorer 讀取大型暫存檔。取消傳輸可立即使 session 失效，不必等 watchdog。
+- 不強制釋放外部持有的 COM 指標或 IStream；僅釋放本程式自持的額外 COM reference。已開始的回呼必須實際結束，才解除 Busy 並允許重用 backend；晚到的 EndOperation 仍可處理。不能透過 watchdog 強行中斷卡在 OS 或同步 COM 的呼叫。
+- Watchdog 看不到目標讀取已交付 IStream 的進度；極慢的多檔複製可能需要調高等待時間。同步 DoDragDrop 阻塞 UI 時，watchdog 無法執行。
+
+## Drag Cache TTL（MS-008）
+
+- 新增 `DragCache.cs`；新暫存位於 `%LOCALAPPDATA%/MS-SFTP/drag-cache/run-<GUID>/<GUID>`，每個執行個體持有 `.lease` 的獨佔 Handle。
+- 啟動時掃描過期且不被其他執行個體持有的 run 目錄。預設 TTL 24 小時，檢查 lease 與檔案時間；當前執行個體的所有快取保留至後續啟動，避免與 Explorer 交接競態。拒絕重解析點及不符合預期結構的目錄；開啟中的檔案若拒絕刪除則保留待後續清理。
+- 舊版沒有 lease 的 GUID 目錄不自動刪除，確認外部程式停止讀取後可手動清理。仍受原有 50 GiB 累計快取限制；未加密，也不是安全抹除機制，長時間不重啟仍可能達上限。
+
+## I/O Deadline（MS-005）及 FTP（MS-003）
+
+- 一般傳輸每檔預設 48 小時合作式取消期限（含校驗）；Virtual File 整個 session 同樣預設 48 小時。可設定，並保留原有取消操作及來源刪除前檢查。
+- 共用串流讀取與寫入設定 60 秒 idle cancellation；WebDAV response headers 預設 60 秒，PROPFIND 仍使用 40 秒整體期限及 16 MiB 上限。PUT 在傳送 body 時使用每次寫入的 idle timeout，避免原先 30 分鐘 HttpClient Timeout 誤殺正常大檔上傳；body 結束後等待 headers 60 秒。
+- SSH.NET/FluentFTP 原有連線及操作逾時維持不變；SMB、同步 metadata、OS I/O、COM callback、清理及刷新未保證可即時取消。這是合作式 deadline，不是硬性終止所有 I/O 的保證。
+- FTP 預設 EPSV。選配 `FtpPasvEx=true` 可使用 PASVEX（供 IPv4 舊伺服器相容），不啟用一般 PASV 或 AutoPassive；不自動重試切換。尚未測試實際資料連線目的 IP。
+
+## 新設定
+
+將專案的 `transfer-limits.example.json` 參考合併至 `%LOCALAPPDATA%/MS-SFTP/transfer-limits.json`，關閉程式後編輯再重啟。原有欄位維持相容。新增 `DragCacheTtlHours` (24)、`OleEndWaitSeconds` (1800)、`MaximumTransferHours` (48)、`FtpPasvEx` (false)。四語系新增診斷訊息。
+
+驗證：JavaScript 語法、JSON 語系鍵及 placeholder、XML 及 ZIP 完整性；本環境無 .NET SDK/Windows，沒有實際編譯或 OLE、FTP、WebDAV 動態測試。請參考 SECURITY-TESTS.md。MS-006、MS-008、MS-005 不應視為完全結案；v0.9.3 的 MOTW/SMB/Unicode/資源完整性及 v0.9.4 fuzzing 仍待實作。
+
+---
+
+# MS SFTP v0.9.1 — Security Hardening (stage 1)
+
+本版優先於下方歷史版本。基於 v0.9 及安全審計 MS-001 至 MS-013，保留 WebView2 獨立視窗、SFTP 多 TCP、Virtual File / Async OLE、四語系及檔案排序。本版為尚未經 Windows 動態驗證的安全修正候選版，不是已通過審計的正式版。
+
+## 資料完整性（P0）
+
+- Shift 上傳僅在 SFTP + 本機固定磁碟的一般檔案（單一 hard link、無重解析點）可執行來源刪除。每次佇列在原生視窗明確確認遠端儲存可信、列出涉及的檔案數及前五個路徑，預設拒絕。不是永久信任設定。
+- `SafeMove.cs` 使用 `CreateFileW`（讀取及 DELETE 權限、只允許 READ share）、`GetFileInformationByHandle`、`GetFinalPathNameByHandleW`；同一個檔案 Handle 供 SFTP 所有區塊讀取、SHA-256 及最後 `SetFileInformationByHandle(FileDispositionInfo)` 刪除，不再解除鎖定後用路徑刪除。Windows 可能等其他開啟的 Handle 關閉才完成刪除。不允許 UNC、網路磁碟、ADS、父目錄 Junction / Symlink 或多 hard link。遇到不支援情況直接失敗並保留來源，不降級為 File.Delete。
+- SFTP 移動強制檢驗遠端暫存及 rename 後最終目的檔內容與精確長度。取消、傳輸錯誤、校驗錯誤或刪除失敗不回滾已提交目的檔。SHA-256 無法證明惡意伺服器會永久保留資料，請勿對不可信伺服器使用移動。
+- 其他協定的 Shift 上傳及所有遠端至本機的 Shift 下載暫停自動刪除：彈窗詢問是否改為複製，原檔保留。外部 OLE 拖出仍 COPY only。移除了原本遠端來源的按路徑刪除方法。WebDAV 上傳失敗的暫存檔保留並在 Log 提示，以避免對遭替換的 Collection 執行無條件 DELETE。
+
+## 資源防護
+
+`TransferBudget.cs` 在本機預配置之前檢查目的卷可用空間（GetDiskFreeSpaceEx），SFTP 每個 worker 僅寫入已界定的 offset/length，驗證讀取限制為預期長度並檢查 EOF。SMB / FTP(S) / WebDAV 透過 bounded output stream 在寫入前檢查長度，含校驗暫存；FTP 改用 DownloadStream，WebDAV 檢查 Content-Length 與實際資料。未知大小的下載以當前可用空間及設定上限為界。定期檢查磁碟保留空間；並非檔案系統硬配額，不能防止其他程式同時消耗磁碟。未設固定的小檔案限制。
+
+可選設定：關閉程式後將 `transfer-limits.example.json` 複製到 `%LOCALAPPDATA%\MS-SFTP\transfer-limits.json`，修改數值後重新啟動（單位 bytes）。沒有檔案時使用相同預設值。
+
+- MinimumFreeBytes：2 GiB
+- MaximumFileBytes：Int64.MaxValue（另受目的磁碟空間限制）
+- MaximumDragCacheBytes：50 GiB（暫存目錄累計邏輯長度；大檔案可調高，仍受磁碟空間保護）
+- MaximumDirectoryEntries：100,000；前端傳入每批選取最多 4,096，訊息 2 MiB 字元上限；底層 SSH.NET / FluentFTP 的列表仍可能先緩衝，尚非完整的 protocol-level 資源限制。
+- WebDAV PROPFIND 使用 40 秒 body 讀取 Deadline 及 16 MiB response 上限，XML 仍禁止 DTD。共用串流讀取使用 60 秒 idle cancellation；SMB、同步函式庫或 OS I/O 不一定立即支援取消。FTP(S) 固定 EPSV、不回退至任意 PASV；不支援 EPSV 的舊伺服器可能無法使用，PASVEX 安全相容模式留待後續測試。
+- Log 待處理佇列最多 10,000 筆，單條 2,048 字元（加截斷標記），UI 與 backend 保存最近 5,000 筆。OLE 非同步 watchdog、暫存 TTL / 加密與全域跨程序磁碟 reservation 尚未實作；不要在外部程式仍讀取暫存時刪除 cache。
+
+## Bridge 及密碼
+
+原生 C# Bridge 依窗口和 action 檢查；Log 只允許 ready；Transfer 允許取消；Connection 允許連線與設定；Local / Remote 允許各自瀏覽、選取及對應拖放。Alt 跨窗口拖放需要原有 token，token 只發給 Local / Remote，不視為真正權限憑證。檔案列表只送至對應窗口，Log 與傳輸統計只送對應窗口。DPAPI 解密後的已存密碼不再回傳 DOM；前端收到 hasSavedPassword 狀態與非密碼欄位；重新使用時 C# 核對完整 profile。手動輸入的密碼仍經 WebView bridge 傳至 C#（不是原生密碼框），不應視作完全隔離。
+
+NuGetAudit all、low；NU1903/NU1904 作為錯誤，產生 packages.lock.json（首次 restore 後可提交）。未重新掃描套件，也未改版本。新增文字及 Log 延續 zh-TW / en-GB / ja-JP / ca-ES。
+
+## 驗證
+
+本版已做 JavaScript 語法、XML、語系鍵與 placeholder 對齊及 ZIP 驗證；此環境無 .NET SDK / Windows，未實際編譯，未做 Windows OLE、Handle delete、FTP EPSV 或惡意伺服器動態測試。請參考 `SECURITY-TESTS.md`，以測試檔和測試帳戶先驗證。後續 v0.9.2 完成 OLE watchdog、cache TTL、I/O deadline 及安全相容；v0.9.3 做 MOTW、SMB policy、Unicode、簽章等；v0.9.4 做 fuzzing/CI。尚未處理的安全問題不應當成已修復。
+
+---
+
+# v0.9 — i18n
+
+新增 zh-TW（預設）、en-GB、ja-JP、ca-ES。於連線控制台右上方切換，閒置時即時更新已開啟或隱藏的原生視窗；無需斷線或重新啟動。傳輸期間鎖定語言選單。語言偏好儲存於 `%LOCALAPPDATA%\MS-SFTP\language.txt`，與 DPAPI 登入資料分離。
+
+- `wwwroot/i18n.json` 為四種語言共用的字串表；`I18n.cs` 提供後端查詢、格式化與設定持久化。
+- 自訂介面標籤、原生拖放提示、對話框內文、檔案類型、傳輸狀態、重試、驗證及 OLE 診斷等皆使用字串表。日誌保留產生當時的語言，切換後的新記錄使用新語言。第三方函式庫、伺服器、Windows 錯誤與系統 MessageBox 按鈕文字可能仍使用原始或系統語言。
+- 檔案名稱、路徑、協定代號、指紋、HRESULT、傳輸單位以及日期的 ISO 樣式保持原樣；內部狀態機識別字串不翻譯。
+- 自 v0.9.3 起 `wwwroot` 編譯進 Assembly；修改來源後須重新編譯。保留 v0.8 原有傳輸與 Shell 拖曳邏輯。
+- 驗證：JavaScript 語法、四語字串表鍵值及格式參數、專案 XML 與 ZIP 完整性。此環境缺少 .NET SDK/Windows，且瀏覽器本機檔案測試受到政策阻擋，未完成實機測試。
+
+---
+
+# MS SFTP v0.8 — Sortable File Lists / Async Shell Drag-out
+
+## v0.8（本版優先於下方歷史版本說明）
+
+- 本機與遠端檔案列表新增「修改日期」，顯示本機時區的 YYYY-MM-DD HH:mm:ss。SFTP 使用 LastWriteTimeUtc，SMB / 本機使用檔案系統時間，WebDAV PROPFIND 讀取 getlastmodified，FTP(S) 使用 FluentFTP 的 Modified（UTC 轉換，傳統 LIST 的伺服器時區未設定時可能有偏差）。無日期者顯示 —，不捏造時間。
+- 四個表頭皆可點選排序。初始名稱升冪（資料夾優先）；切換至其他欄位預設降冪，再點一次反轉。大小使用原始 bytes，日期使用實際時間戳；名稱採自然排序。`..` 永遠置頂，缺少值的項目在對應排序中置底，排序不清除已選檔案。兩窗口各自記住排序直到程式結束，進入其他資料夾不重設。傳輸期間不接受排序操作。
+- Virtual File 的 COM data object 加入 IDataObjectAsyncCapability（IID 3D8B0590-F691-11D2-8EA9-006097DF5BD4），預設呼叫 SetAsyncMode(true)。支援 GetAsyncMode、StartOperation、InOperation、EndOperation，非同步期間保留 COM 引用、登入及傳輸資源；目標不支援時保留原同步 GetData 路徑。
+- OLE 交接後仍鎖定新傳輸及斷線，直到 EndOperation 與正在執行的 FileContents 回呼完成。依序處理各檔案，SFTP 每檔保留獨立 TCP workers。COM 回呼只寫入 thread-safe 佇列，UI timer 更新 Log / Transfer；取消按鈕可要求取消尚未完成的網路下載，已交給 Explorer 的 IStream 由 Explorer 控制。外部拖出一律 COPY，原檔保留。
+- 診斷：`OLE Async StartOperation`、`OLE Async：Started=True，InOperation=True`、`OLE Async EndOperation：HRESULT=...`。若 Started=False，表示目標沒有選擇非同步模式。GetData 仍等待完整暫存檔下載後交付 seekable IStream，並非邊下載邊寫入 Explorer；若 COM 回呼在 UI STA 同步執行，仍可能阻塞。若目標未送 EndOperation，忙碌狀態會保留以避免提前釋放資源；先取消下載並等待目標結束，必要時重啟程式。相容模式暫存仍可使用。
+- 暫存檔不自動刪除，位置 `%LOCALAPPDATA%\MS-SFTP\drag-cache`。確認外部複製完成並關閉程式後可清理。
+- 測試：JavaScript 語法、專案 XML、ZIP 完整性，以及 Chromium 模擬 DOM 下本機/遠端列表排序、時間轉換、選取保留均已檢查。未在 Windows 實際編譯、驗證 COM 非同步交接、Explorer 拖放或連線各協定。先用 TXT，再用較大的測試檔驗證 Start/End、進度和取消，不要以重要檔案做第一次測試。
+
+編譯：`dotnet clean`、`dotnet restore`、`dotnet build`、`dotnet run`。
+
+---
+
+# MS SFTP v0.7.1 — Virtual File UI-thread hotfix
+
+## v0.7.1 修正
+
+- Virtual FileContents 的 COM 回呼不再直接呼叫 CoreWebView2。Log 先進 ConcurrentQueue，保留產生當下的時間；OLE 拖曳結束後由 UI 執行緒推送到所有 WebView2 視窗。一般傳輸的 Log 仍即時更新。避免同步 Invoke 造成 STA 等待 GetData 時互鎖。
+- 新增 OLE HRESULT、Effect、描述/內容請求數、放開前內容請求數與成功提供的 IStream 數量。0x00040100 表示 drop，0x00040101 表示 cancel；Effect=0 表示目標未接受。OLE 接受不代表外部最終寫入成功。
+- 重複索取同一檔案索引共用單一下載結果。原檔一律保留。
+- 仍是同步 OLE + 磁碟暫存；拖出大型檔案可能阻塞，拖曳期間 Log 會延後顯示。尚未實作 IDataObjectAsyncCapability。未在 Windows 編譯或執行驗證。
+
+## v0.7 操作方式（優先於下方歷史說明）
+
+- 遠端或本機列表直接拖曳檔案到 Explorer 資料夾或桌面：預設攔截 HTML dragstart 並要求 C# 啟動原生 OLE 拖曳。若 WebView2 未能交接滑鼠控制，請先選取檔案，再從下方粉色拖出區直接拖曳（無需準備）。
+- 遠端預設使用 FileGroupDescriptorW / FileContents（依索引提供 TYMED_ISTREAM）；放開滑鼠、目標索取內容後才下載。SFTP 保留多 TCP 引擎，SMB、FTP(S)、WebDAV 使用原有串流引擎。每個檔案先完整寫入獨立本機暫存，再透過 SHCreateStreamOnFileEx 提供可 seek 的原生 IStream。不是無暫存的即時網路串流。
+- 「相容模式暫存」仍可用：預先下載後，從粉色區拖出原生 CF_HDROP，適用不接受 Virtual File 的目標程式。
+- 本機列表 → Explorer：原生 CF_HDROP，無需暫存或連線。
+- 本機 ↔ 遠端：預設原生拖曳到對方窗口底部的「原生拖放區」。若要拖到 WebView 列表，按住 Alt 開始拖曳（維持舊 HTML token 路徑）；放開時加 Shift 進行驗證後移動。亦可使用原上下載按鈕。外部 Explorer 拖入遠端仍可使用原生區或 WebView。
+- 外部拖出只允許 COPY；不要按住 Shift 拖到 Explorer，來源永遠保留。內部 Shift 移動保留 v0.5 的驗證與來源檢查。
+- 同步 OLE 內容請求期間可能阻塞來源/目標視窗；尚未實作 IDataObjectAsyncCapability 或即時傳輸進度／取消。長檔案建議先用相容模式暫存。暫存位於 `%LOCALAPPDATA%\MS-SFTP\drag-cache\<GUID>`，未加密、保留不自動刪除；確認外部複製已完成、關閉程式後可手動清理。拒絕不相容的 Windows 檔名及重複名稱。僅一般檔案，未支援資料夾。
+- 檢查步驟：`dotnet clean`、`dotnet restore`、`dotnet build`、`dotnet run`。不要以管理員權限啟動。先拖出一個小 TXT 到已開啟的 Explorer 資料夾，再測試多選、空檔案、Esc 取消與大於 4 GiB 檔案。Log 會顯示 OLE 啟動、FileContents 索取、暫存完成或錯誤；OLE 接受 COPY 並不代表 Explorer 已完成最後寫入。
+- 測試狀態：Linux 環境無 .NET SDK、Windows Explorer、WebView2；僅做 JavaScript 語法、專案 XML、檔案/ZIP 完整性檢查，未實測 COM 編譯或 Windows OLE 互通。此版是實驗性原型。
+
+---
+
+歷史版本說明：
+
+# MS SFTP v0.6 · Native Shell Drag-out Edition
+
+Windows 桌面原型：.NET 10 / WinForms / WebView2 / SSH.NET / FluentFTP。
+
+## 執行
+
+安裝 .NET 10 SDK 與 Microsoft Edge WebView2 Evergreen Runtime，解壓後進入 MS-SFTP 目錄：
+
+```powershell
+dotnet restore
+dotnet run
+```
+
+發行：`dotnet publish -c Release -r win-x64 --self-contained true`。保留完整 publish 目錄；Web 資源已嵌入 Assembly。
+
+## 窗口
+
+啟動只建立連線控制台。按本機、遠端、傳輸狀態、狀態記錄圖示第一次建立並顯示獨立原生視窗，再按一次隱藏。子窗口的 X 同樣隱藏；可自由移動、縮放、最大化、拖至其他螢幕，均有自己的 Windows 工作列項目。不使用 MDI 外框或 owned window。隱藏不會中止任務；關閉連線控制台會結束整個應用程式，傳輸中會先要求取消。視窗位置在同次執行期間保留，下次啟動只顯示控制台。
+
+各 WebView 由同一 C# 控制器維護狀態；傳輸參數以控制台為準。Log 唯讀、可選取複製並自動捲動，不寫入磁碟。開啟 Log 時重播最近 5000 筆。跨 WebView 拖放使用工作階段 token 與受驗證的檔案列表；外部 Explorer 拖入可使用 WebView2 additional objects；遠端視窗底部另有 WinForms 原生 OLE 拖放區。跨原生窗口拖放尚未在 Windows 實測，亦可用上傳、下載按鈕操作。
+
+## 協定與設定
+
+| 協定 | 預設 Port | Host | 共享／根路徑 | 傳輸 |
+|---|---:|---|---|---|
+| SFTP | 22 | 主機名稱或 IP | 不需填寫 | 單檔多獨立 TCP，分段雙向傳輸 |
+| SMB | 445 | 主機名稱或 IPv4 | 例如 Backup（單一 Share 名稱） | Windows UNC，單一邏輯串流 |
+| FTP | 21 | 主機名稱或 IP | `/` 或起始目錄 | 單一資料串流 |
+| FTPS (Explicit) | 21 | 主機名稱或 IP | `/` 或起始目錄 | TLS，單一資料串流 |
+| WebDAV HTTPS | 443 | 主機名稱或 IP | 例如 `/dav/` | PROPFIND / GET / PUT / MOVE |
+| WebDAV HTTP | 80 | 主機名稱或 IP | 例如 `/dav/` | 同上，未加密 |
+
+SMB 由 Windows redirector 連接 `\\host\share`，不強制切斷其他程式使用中的 SMB session。使用者名稱留空時使用目前 Windows 登入／已存在的憑證；指定帳號時可以填 `DOMAIN\user`。如果 Windows 回傳 1219，表示現有 SMB 連線可能使用不同帳密，請自行檢查既有連線。IPv6 可用 Windows 的 ipv6-literal.net 名稱。自訂 SMB port 不支援。Windows SMB Multichannel 由 OS/Server 自行協商，並非應用程式控制。
+
+FTP 及 HTTP WebDAV 會在連線前警告明文傳輸。FTPS 和 HTTPS 不跳過憑證驗證，WebDAV 不跟隨重新導向，請填實際 DAV 根路徑。SFTP 保留首次 Host Key 確認與指紋變更拒絕機制。
+
+## 儲存登入資料
+
+勾選「儲存登入資料」，成功連線後儲存最近一組設定（協定、Host、Port、帳號、密碼、根路徑）。使用 Windows DPAPI CurrentUser 加密整組資料，位於 `%LOCALAPPDATA%\MS-SFTP\login.dpapi`，不是明文 JSON 或 localStorage。再次啟動會填入，但不自動連線；修改目標或帳號會清除已填密碼。成功連線時未勾選則清除先前資料。按「忘記儲存」可刪除本程式的儲存，不會修改 Windows SMB 憑證或 known-hosts.json。SSH 信任資料仍在原 `known-hosts.json`。
+
+## 傳輸及限制
+
+每次只連一個伺服器；各協定均有瀏覽、檔案上下載、逐檔佇列、進度、取消與可選 SHA-256 驗證。SFTP 保留原版多 TCP Worker；其餘協定暫不分段，避免把 FTP REST、WebDAV PUT 等誤當成通用隨機寫入。SMB / FTP / WebDAV 校驗會下載一份完整遠端檔至系統暫存目錄，所以需額外空間及頻寬。傳輸使用唯一暫存檔再改名；拒絕既有目的檔，FTP 的 rename 防覆寫仍取決於伺服器實作及競態條件。失敗盡力清除暫存檔。未支援資料夾遞迴、跨次斷點續傳、SSH 私鑰、直接由遠端列表一個動作拖出至 Explorer、同時連多個伺服器及跨次保存視窗排布。
+
+## 測試狀態
+
+v0.6 已檢查 JavaScript 語法、專案 XML、ICO 及 ZIP 完整性。此環境沒有 .NET SDK、Windows 或 WebView2，未編譯、未執行原生視窗、DPAPI 或任何實際協定整合測試；請先用非重要檔案測試。
+
+## v0.5 拖放與移動
+
+- Explorer → 遠端視窗：可拖入 WebView2 檔案列表或底部的原生拖放區；後者直接接收 Windows FileDrop 路徑，不經 JavaScript。不要以系統管理員身分啟動程式，否則一般 Explorer 可能無法拖入（Windows UIPI）。
+- 本機 ↔ 遠端視窗：維持原本跨窗口拖放；放開滑鼠當下按住 Shift，進行移動。普通拖放或上傳／下載按鈕均為複製。
+- 移動強制 SHA-256 驗證，即使控制台未勾選。傳輸成功、驗證相同、暫存檔改名提交後，才刪除來源。下載移動會額外重新讀取遠端來源，與已提交的本機檔案比較後再刪除；FTP/SMB/WebDAV 需要額外暫存空間。上傳移動鎖住本機來源（FileShare.Read）直到傳輸完成，刪除前重新檢查大小及修改時間。
+- 所有 OLE/HTML 拖放均要求 COPY，避免 Explorer 在資料真正完成前自行刪除來源。Shift 移動由 C# 管理，不使用系統垃圾桶。
+- 若取消、驗證失敗、目標已存在或來源不能確認，不進行該檔案的刪除；若刪除失敗，已提交目的檔保留並停止後續佇列。逐檔提交，先前成功移動的檔案不會回滾。刪除不是跨主機原子交易，仍存在外部程式同時改動檔案的競態；請勿移動正在被其他程式修改的檔案。
+- 只支援一般檔案；不支援資料夾、遠端列表單次拖出（v0.6 提供暫存後原生拖出）或拖入本機視窗做本機間搬運。原生拖放及移動需在 Windows 使用非重要測試檔實測。
+- 包含 v0.4 的兩個編譯警告修正：移除冗餘 ProtectedData PackageReference，排除不用的 WebView2 WPF Reference。
+
+
+## v0.6 Windows 原生拖出與圖示
+
+- 上傳／下載窗口原來的 HTML 跨窗口拖放保留。它傳遞自訂 JSON / text/plain，不是 Windows Shell FileDrop，Explorer 不會把它識別為真正的檔案。
+- 本機 → Explorer：選取一或多個一般檔案，從本機窗口下方粉色「拖出 N 個檔案」區按住左鍵拖到目標資料夾、桌面或接受 FileDrop 的程式。不必先連線。
+- 遠端 → Explorer：選取一或多個一般檔案，按底部「準備拖出」。等待傳輸狀態顯示完成，然後拖曳粉色拖出區到 Explorer。所有協定均可使用，SFTP 的暫存下載仍使用多 TCP Worker。選取變更、刷新遠端列表或斷線後須重新準備。重新按準備會取得新的遠端內容。
+- 原生拖出使用 WinForms DoDragDrop + DataFormats.FileDrop，傳送真正的 Windows 本機路徑。沒有把遠端 URL 當成檔案，也沒有將全部檔案載入 RAM。尚未實作 Windows Shell 虛擬檔案 FILEDESCRIPTOR / FILECONTENTS 的直接串流拖出，因此遠端需要先準備再拖曳。
+- 外部拖出只允許 COPY。即使按 Shift，也不會刪除來源；Explorer 未回傳可驗證的最終目的檔路徑，不能安全地延伸 v0.5 的 SHA-256 後刪除機制。原來在軟體內雙窗口及 Explorer 拖入遠端的 Shift 移動行為保留。外部目標接受拖放不等於實際寫入完成，Log 不宣稱已完成外部複製。
+- 遠端暫存為普通未加密檔案，存於 `%LOCALAPPDATA%\MS-SFTP\drag-cache\<GUID>\`。已完成的暫存不會自動清理，避免 Explorer 的非同步複製途中來源消失；確認所有複製完成後可關閉 MS SFTP，再手動刪除 `drag-cache` 目錄。每次準備會額外佔用所選檔案的本機空間。
+- 兩份 SVG 附件位元組相同；直接使用其原始 48×48 PNG 圖案，產生 16/24/32/48 px Windows ICO。EXE、每個 Form、WebView favicon 和控制台標題使用同一圖示；保留原始 SVG。
+- Windows 原生拖出、Explorer 非同步複製、圖示實際呈現以及 C# 編譯仍需在 Windows 實測。建議以非管理員身分執行，先測試小檔案、多選、取消拖曳、以及遠端準備後拖至桌面。
+
+
+## v0.9.2.1 Drag Cache
+- 連線控制台只顯示已使用 / 上限與可用容量，不顯示路徑。約每 5 秒更新；原生拖曳同步阻塞期間可能延後。
+- 進階設定：關閉程式，編輯 `%LOCALAPPDATA%\MS-SFTP\transfer-limits.json`，例如 `"DragCachePath": "D:\\MS-SFTP-Cache"`，重開程式。省略或 null 使用預設路徑。請選用專用本機資料夾，不要使用磁碟根目錄、UNC 或重解析點；不自動搬移或清理舊路徑。
+- 拖曳前掃描並回收可安全清理的暫存，檢查已知選取檔案總大小、容量上限和磁碟保留空間。非 SFTP SHA-256 的額外驗證檔也計入暫存預算。未知大小及其他程序造成的空間變動仍由實際傳輸限制處理；這不是磁碟空間的原子保留。
+- Virtual File 在 OLE 結束且現有 FileContents 回呼離開後嘗試清理；逾時失效或 CF_HDROP 相容拖出延後至 TTL。僅能以排他讀取、delete-on-close 開啟的檔案才可回收；被占用時留待下次。仍在執行的其他程式工作階段及未識別舊暫存不清理。
+- 若容量不足，Virtual File 擷取不下載並提示錯誤；程式內原生拖放或 Alt 拖放仍可使用目的磁碟直接下載。相容模式需重新準備才能再次拖出。
+- 仍使用完整磁碟暫存，不是 streaming IStream；自訂路徑和回收機制無法讓超出可用容量的單檔直接拖出。
+
+
+## v0.9.3 Defence in Depth
+
+- All ordinary remote downloads attempt to attach `Zone.Identifier` (`ZoneId=3`) before committing the temporary file, including drag cache files. Failure to write ADS is logged and does not discard a successful transfer. This is an ADS mark, not an Attachment Manager scan or an antivirus guarantee. Filesystems without named streams may not support it. Virtual File `IStream` contains only main file data; Explorer/other targets control final-file marking, which is **not guaranteed**. The compatibility CF_HDROP path may preserve ADS depending on target and filesystem.
+- SMB logs a snapshot of Windows `Get-SmbConnection` (matching server/share), including dialect and signing/encryption assessment. Uses a fixed non-interpolated PowerShell command, a 10-second deadline, and does not pass credentials or change system policy. Encrypted SMB counts as integrity-protected even when `Signed=False`. Unavailable / ambiguous status is a warning, not a claim of secure SMB; this is not enforcement, may not resolve aliases/DFS, and cannot guarantee reconnect security. For enforcement configure Windows SMB signing/encryption or UNC hardening.
+- Filename columns visibly escape Unicode format/control/line separator characters, show a warning marker and actual extension in the tooltip; real paths, bytes, and Shell filenames are unchanged. Logs escape such characters too. Legitimate joiners may be flagged; no claim to detect every visual confusable.
+- Web UI and translations are embedded resources in the managed assembly; only exact permitted UI URLs/assets are served by WebResourceRequested, no filesystem mapping or external network fallback for intercepted requests. External wwwroot copies no longer affect the running UI. Build-time edits remain possible; this is not a signature or protection against replacement of the assembly itself.
+- Startup logs actual WebView2 Runtime and .NET Runtime. Four locales retained. No changes to cache path or transfer engine scheduling.
+
+### Release signing (optional, requires your own trusted code-signing certificate)
+
+For the existing multi-file publish format, sign both the apphost and managed assembly using `Sign-Release.ps1` from a Windows SDK developer shell. Example:
+
+```powershell
+.\Sign-Release.ps1 -PublishDir .\bin\Release\net10.0-windows\win-x64\publish -Thumbprint YOUR_CERT_THUMBPRINT -TimestampUrl https://timestamp.digicert.com
+```
+
+This helper signs/verifies the two first-party PE files only; it does not sign or validate all third-party dependencies or protect user configuration, and is not a runtime signature enforcement mechanism. No signed binary or certificate is included in this source archive. Keep publishing via the full directory; do not sign then modify binaries.

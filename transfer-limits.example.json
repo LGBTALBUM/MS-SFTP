@@ -1,0 +1,12 @@
+{
+  "MinimumFreeBytes": 2147483648,
+  "MaximumFileBytes": 9223372036854775807,
+  "MaximumDirectoryEntries": 100000,
+  "MaximumDragCacheBytes": 53687091200,
+  "DragCacheTtlHours": 24,
+  "OleEndWaitSeconds": 1800,
+  "MaximumTransferHours": 48,
+  "FtpPasvEx": false,
+  "DragCachePath": null,
+  "StreamingDragExport": true
+}
