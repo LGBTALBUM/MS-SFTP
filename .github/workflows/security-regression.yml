@@ -21,4 +21,4 @@ jobs:
         shell: pwsh
         run: ./tests/Run-SecurityTests.ps1
       - name: Dependency audit
-        run: dotnet package list MS-SFTP.csproj --vulnerable --include-transitive
+        run: dotnet package list --project MS-SFTP.csproj --vulnerable --include-transitive
