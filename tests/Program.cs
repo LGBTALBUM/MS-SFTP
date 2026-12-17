@@ -121,17 +121,30 @@ internal static class Program
         // In-memory fixture larger than the window; no local staging. This is a managed/COM ABI smoke test, not Explorer integration.
         byte[] content=new byte[3*1048576+123];new Random(9471).NextBytes(content);
         int opened=0;using var stop=new CancellationTokenSource();
+        // A fast MemoryStream can let one worker drain the entire queue before
+        // the other starts. Gate the first two opens to exercise parallelism
+        // deterministically, without relying on runner speed or arbitrary sleeps.
+        using var initialReaders=new CountdownEvent(2);
         var entries=new MainForm.Entry[]{new("large.bin","/large.bin",false,content.Length)};
-        using var session=new StreamingExport(entries,_=>{Interlocked.Increment(ref opened);return new StreamingExport.Reader(new MemoryStream(content,false),null,()=>{});},2,1,stop.Token,(_,_)=>{},_=>{});
+        using var session=new StreamingExport(entries,_=>{
+            int number=Interlocked.Increment(ref opened);
+            Check(number<=2,"unexpected reader reopen");
+            initialReaders.Signal();
+            Check(initialReaders.Wait(TimeSpan.FromSeconds(15),stop.Token),"two streaming workers did not reach the fixture gate");
+            return new StreamingExport.Reader(new MemoryStream(content,false),null,()=>{});
+        },2,1,stop.Token,(_,_)=>{},_=>{});
         Check(session.Capacity==2*1048576,"bounded window");
         var drop=Drop([new("large.bin",content.Length)],released:()=>true);
         Check(drop.SetAsyncMode(true)==0&&drop.StartOperation(IntPtr.Zero)==0,"stream start");drop.FinishDrag();
-        var stream=new ShellReadStream(session,0,"large.bin",content.Length,drop,_=>{});
+        string? streamError=null;
+        var stream=new ShellReadStream(session,0,"large.bin",content.Length,drop,message=>streamError=message);
         IntPtr ptr=Marshal.AllocHGlobal(4096),actual=Marshal.AllocHGlobal(8);IntPtr clone=IntPtr.Zero;
         try{
+            Check(stream.Read(ptr,1,actual)==0&&Marshal.ReadInt32(actual)==1,"initial parallel window: "+streamError);
+            Check(Volatile.Read(ref opened)==2,"two independent readers opened");
             Check(stream.Seek(2*1048576-100,0,IntPtr.Zero)==0,"seek across window");
             Check(stream.Read(ptr,4096,actual)==0&&Marshal.ReadInt32(actual)==4096,"cross-window read");
-            byte[] copy=new byte[4096];Marshal.Copy(ptr,copy,0,copy.Length);Check(copy.AsSpan().SequenceEqual(content.AsSpan(2*1048576-100,4096)),"cross-window bytes");Check(opened==2,"independent readers reused");
+            byte[] copy=new byte[4096];Marshal.Copy(ptr,copy,0,copy.Length);Check(copy.AsSpan().SequenceEqual(content.AsSpan(2*1048576-100,4096)),"cross-window bytes");Check(Volatile.Read(ref opened)==2,"independent readers reused across windows");
             Check(stream.Seek(-17,2,IntPtr.Zero)==0&&stream.Clone(out clone)==0&&clone!=IntPtr.Zero,"clone");
             Check(stream.Seek(0,0,IntPtr.Zero)==0,"original position");
             var nativeRead=Marshal.GetDelegateForFunctionPointer<ReadNative>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(clone),3*IntPtr.Size));
@@ -140,6 +153,7 @@ internal static class Program
             Check(stream.Stat(out var stat,1)==0&&stat.cbSize==content.Length&&stat.pwcsName is null,"stat NONAME");
             Check(stream.Stat(out var namedStat,0)==0&&namedStat.pwcsName=="large.bin","stat DEFAULT");
             Check(stream.Seek(-1,0,IntPtr.Zero)<0&&stream.Write(ptr,1,actual)<0,"invalid seek/write");
+            Check(stream.Seek(content.Length-1,0,IntPtr.Zero)==0,"seek into cached final window");
             stop.Cancel();Check(stream.Read(ptr,1,actual)<0,"cancellation on cache hit");
             Check(drop.EndOperation(0,IntPtr.Zero,1)==0&&stream.Read(ptr,1,actual)<0,"read after end");
         }finally{if(clone!=IntPtr.Zero)Marshal.Release(clone);Marshal.FreeHGlobal(ptr);Marshal.FreeHGlobal(actual);}
