@@ -1,3 +1,9 @@
+## 1.4.4.10 — Source layout and documentation
+
+- Move application C# source files into src/ and update the project and packed-helper test paths.
+- Rewrite the README with current usage, build, security and release guidance.
+- Update GitHub Actions setup and artifact download actions to Node.js 24 runtimes.
+
 ## 1.4.4.9 — Remote file dialogs
 
 - Add upload and download icons to the remote toolbar.

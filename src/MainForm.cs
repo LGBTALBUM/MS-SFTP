@@ -51,7 +51,7 @@ internal sealed partial class MainForm : GlassForm
     public MainForm()
     {
         I18n.Load(dataDir);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.4.4.9";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.4.4.10";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -305,7 +305,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.4.4.9 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.4.4.10 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
                 return;

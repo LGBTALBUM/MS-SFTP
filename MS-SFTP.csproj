@@ -5,13 +5,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <Nullable>enable</Nullable>
     <AssemblyName>MS-SFTP</AssemblyName>
     <RootNamespace>MsSftp</RootNamespace>
     <ApplicationIcon>Assets\MS-SFTP.ico</ApplicationIcon>
-    <Version>1.4.4.9</Version>
-    <AssemblyVersion>1.4.4.9</AssemblyVersion>
-    <FileVersion>1.4.4.9</FileVersion>
+    <Version>1.4.4.10</Version>
+    <AssemblyVersion>1.4.4.10</AssemblyVersion>
+    <FileVersion>1.4.4.10</FileVersion>
     <Product>MS SFTP</Product>
     <Description>Multi-stream file transfer client for Windows</Description>
     <NuGetAudit>true</NuGetAudit>
@@ -21,7 +22,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="tests/**/*.cs" />
+    <Compile Include="src/**/*.cs" />
     <InternalsVisibleTo Include="MS-SFTP.SecurityTests" />
   </ItemGroup>
   <ItemGroup>

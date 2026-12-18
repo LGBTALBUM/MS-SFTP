@@ -1,5 +1,5 @@
 import pathlib, tempfile, tarfile, io, json, hashlib, base64, subprocess, sys
-source=pathlib.Path(__file__).resolve().parents[1]/'PackedTransfer.cs'
+source=pathlib.Path(__file__).resolve().parents[1]/'src'/'PackedTransfer.cs'
 helper=source.read_text().split('internal const string Helper="""\n',1)[1].split('\n""";',1)[0]
 def run(kind):
     with tempfile.TemporaryDirectory() as tmp:
