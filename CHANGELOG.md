@@ -1,6 +1,167 @@
+## 1.4.4.9 — Remote file dialogs
+
+- Add upload and download icons to the remote toolbar.
+- Upload multiple local files using the Windows file picker.
+- Save selected remote files using native Save As dialogs; choose a destination folder for directory selections.
+- Keep existing no-overwrite, transfer validation and download marking rules.
+
+## 1.4.4.8 — Prepared export reuse
+
+- Reuse prepared files on repeated preparation and drag attempts.
+- Retain advertised CF_HDROP files until the cache TTL, even after selection changes.
+- Add a confirmed cache-clear action for batches whose destination copy has finished.
+
+## 1.4.4.7 — Independent SSH endpoint fingerprints
+
+- Confirm and store primary and secondary SSH host keys independently.
+- Workers use the pinned fingerprint for their selected endpoint. Changed keys remain blocked.
+- Retain the separate shared-storage confirmation for dual endpoints.
+
+## 1.4.4.6 — Download and staging hardening
+
+- Require Internet-zone marking before publishing remote downloads; use extended Win32 paths and reject invisible formatting characters.
+- Remove virtual IStream export. Remote files are staged and delivered through CF_HDROP.
+- Create private Linux packing directories and archives with restrictive permissions.
+- Validate SMB endpoints and require a confirmed signed or encrypted session. Attempt non-forced cleanup of newly created Windows connections.
+- Delete managed cache files through verified handles. Remove plaintext drag-token fallback.
+- Preserve forced SHA-256 verification when resuming downloads.
+
+## 1.4.4.5 — Compact console header
+
+- Move window launchers into the top header with Advanced last.
+- Tighten connection spacing and fit the native console to its intrinsic content height.
+
+## 1.4.4.4 — Advanced settings window
+
+- Move secondary SFTP, proxy and transfer options into a separate native Advanced window.
+- Apply or discard edits explicitly. Connection routing remains locked while connected, and transfer options can be adjusted when idle.
+
+## 1.4.4.3 — File toolbar layout
+
+- Replace local and remote file action labels with accessible SVG icons and tooltips.
+- Group clipboard actions, compact path controls and show WebView drop hints during dragging.
+
+## 1.4.4.2 — WebDAV connection diagnostics
+
+- Report elapsed time and HTTP/socket error codes without logging credentials or URLs.
+- Retry read-only PROPFIND once using a fresh connection pool after transient transport errors. TLS authentication failures are not retried.
+- Add an optional shared WebDAV upload rate limit. PUT and MOVE are never automatically replayed after uncertain results.
+
+## 1.4.4.1 — Build hotfix
+
+- Fix WebDAV HttpRequestMessage.VersionPolicy property name for .NET 10 compilation.
+
+## 1.4.4.0 — SFTP private key login
+
+- Choose a local SSH private key and optional passphrase in the connection console. Password login remains available.
+- Apply key authentication to SFTP, secondary endpoints, SSH server hashing and optional packing commands, including explicit proxies.
+- Remembered passphrases and key paths use the existing current-user DPAPI profile. Private key files remain on disk.
+- Restrict key files to local fixed drives without reparse points, up to 1 MiB. Host key pinning remains mandatory.
+- Add key parsing, proxy and profile regression tests. Windows and live SSH verification remain pending.
+
+## 1.4.3.0 — WebDAV small-file concurrency
+
+- Schedule up to four independent WebDAV file transfers, bounded by the configured upload/download count. Chunk size sets the small-file threshold.
+- Reuse the thread-safe HTTP client; each file retains its own temporary path, verification and no-overwrite commit. Directory operations remain ordering barriers.
+- Stop dispatch on failure or cancellation. Existing uncertain remote .part files require inspection.
+- Add queue cap, cumulative accounting and parallel WebDAV loopback regression coverage. Windows and real HTTPS integration require validation.
+
+## 1.4.2.1 — WebDAV upload reliability
+
+- Separate connection, upload body and response timeouts; report failure stage and exception chain types.
+- Use fixed-length asynchronous HTTP/1.1 file uploads and retry read-only directory queries once on transport errors.
+- Preserve uncertain remote temporary files and validate source metadata before commit.
+- Add loopback PUT/MOVE test. Windows and real HTTPS integration remain pending.
+
+## 1.4.2.0 — SFTP small-file queue
+
+- Replace waves with a bounded shared queue and single-owner reusable SFTP connections.
+- Preserve per-file security checks, cancellation and endpoint verification; continue large-file and directory barriers.
+- Windows build, real SFTP reuse and dual-endpoint tests pending.
+
+## 1.4.1.0 — Concurrent small-file copies
+
+- Run up to eight known-size small SFTP files concurrently, bounded by configured data workers.
+- Preserve directory ordering, SHA-256, per-file no-overwrite and failure cancellation. Aggregate batch progress and traffic.
+- Windows build and real network tests pending.
+
+## 1.4.0.2 — Security maintenance
+
+- Apply MOTW to extracted files; preserve Zone.Identifier on local copy; bounded copy and archive staging.
+- Require explicit packing exec opt-in and explicit ordinary multi-endpoint verification; clarify resume digest policy and trusted shared-storage assumption.
+- SFTP bounded asynchronous listing and UI pane limits; check file/parent paths more consistently.
+- Local file identities and handle-based deletion/rename; remote metadata rechecks.
+- Revoke cancelled OLE sessions, add Windows regressions and Linux packed-helper CI gate.
+- Residual risks and unverified Windows checks are recorded in SECURITY-TESTS.md.
+
+## 1.4.0.1 — File manager hotfix
+
+- Explorer folder drop-in via existing recursive transfer planner (same source parent per batch).
+- Local and SFTP file management toolbar; separate internal clipboards, file copy, file/folder rename and cut, empty-folder deletion only.
+- Resizable file and worker columns; corrected version labels and nullable log argument.
+- Windows compilation and interactive WebView2/SFTP tests pending.
+
+## 1.4.0 — Experimental two-endpoint SFTP
+
+- Explicit secondary host and port, same pinned SSH key, alternating workers and retry rotation. Mandatory final SHA-256, upload namespace marker. Windows integration pending.
+
+## 1.3.1 — Multi-protocol folder transfer
+
+- Extend copy-only folder plans to SMB, FTP/FTPS and WebDAV; preserve existing per-file transfer engines.
+- SMB checks reparse points; FTP and WebDAV rely on server listing metadata, which cannot guarantee detection of server-side aliases.
+- No Explorer folder export or persistent folder resume. Windows integration not yet tested.
+
+## 1.3.0 — Recursive SFTP folder transfer
+
+- Select folders (including empty folders) and files together; scan a bounded copy-only plan before creating directories and transferring files using existing per-file workers.
+- Reject unsafe components, case collisions, links, special files and existing destinations; cancel cooperatively, never recursively delete or roll back committed output.
+- Keep folder transfers in the application, not Explorer virtual files; do not enable persistent resume for folder batches. Other protocols retain file-only transfers.
+- Add folder plan and frontend selection regression tests; Windows build and real SFTP integration remain unverified.
+
+## 1.2.0 — Persistent SFTP download resume
+
+- Opt-in destination-local partial file and durable chunk journal; resume skips completed chunks after reconnect/restart.
+- Require full SHA-256 verification for any resumed download, preserve destination no-overwrite semantics, and reset checkpoint on mismatch.
+- Restrict persistent resume to normal SFTP downloads on local fixed drives; no upload or Explorer export resume yet.
+- Correct console intrinsic height by removing block-axis size containment; retain native caption hotfixes and four locales.
+- Add checkpoint regression coverage; Windows integration and cross-architecture CI still require execution.
+
 # MS SFTP — 歷史版本記錄 / Historical development notes
 
-以下保留各版當時的說明與測試狀態，並非 v1.0.0 的現行操作指南。現行功能與限制以 README.md 為準。
+以下保留各版當時的說明與測試狀態，並非現行操作指南。現行功能與限制以 README.md 為準。
+
+---
+
+# MS SFTP v1.1.3 — Caption & Compact Console
+
+- Custom caption glyphs share the same DPI-scaled geometry and stroke weight; standard buttons retain accessibility and keyboard activation without inactive focus rectangles.
+- Connection page reports intrinsic height through a connection-only bounded layout message. Direct / proxy fields, locale wrapping and notices can change the fitted height; manual vertical resize opts out until restart. File/transfer/log windows retain their size.
+- Includes the SSH.NET UTF-8 password constructor hotfix from v1.1.2. Windows native rendering and C# regression require CI/real-device verification.
+
+---
+
+# MS SFTP v1.1.2 — Integrated Shell & Proxy
+
+- Client-drawn caption and unified native/WebView surface, small Windows 11 corners; existing logo retained. Custom caption buttons; no true desktop refraction or hover Snap Layout menu.
+- Explicit SOCKS5 / HTTP proxy for SFTP (including server hash SSH), FTP(S), WebDAV. Direct is explicit; SMB is OS-managed. DPAPI stores proxy credentials only with remembered login.
+- Added proxy validation, configuration and loopback HTTP proxy regression. Windows builds and runtime smoke tests pending.
+
+---
+
+# MS SFTP v1.1.1 — Native Glass Shell
+
+- All five native windows share `GlassForm`: documented Windows 11 DWM Desktop Acrylic, small system corners and a six-DIP inset when restored, with ordinary native caption and resize behaviour. No WebView CSS/JS or transfer-engine changes.
+- Standard frame fallback for older Windows, high contrast and unsupported APIs; maximized windows have no added margin. Actual material is OS-controlled.
+- Existing logo receives a small, antialiased corner mask; native ICO and embedded PNG/SVG updated together.
+- Windows rendering and full native regression remain unverified in the authoring environment; see SECURITY-TESTS.md.
+
+---
+
+# MS SFTP v1.1.0 — Traffic Statistics (experimental)
+
+- Per-file payload, verification readback and SFTP retry counters; process-session totals.
+- Four locales; retained SHA-256 Git CI compatibility and Windows matrix build.
+- Payload estimates only, not provider billing counters. Windows build and integration tests pending.
 
 ---
 
@@ -282,3 +443,12 @@ For the existing multi-file publish format, sign both the apphost and managed as
 ```
 
 This helper signs/verifies the two first-party PE files only; it does not sign or validate all third-party dependencies or protect user configuration, and is not a runtime signature enforcement mechanism. No signed binary or certificate is included in this source archive. Keep publishing via the full directory; do not sign then modify binaries.
+
+## 1.3.2 — Automatic packed SFTP upload (experimental)
+- Single selected directory, 128–10,000 small files/items, each file <= 1 MiB, total payload <= 512 MiB. Linux Python 3 SSH exec and renameat2 required. Otherwise ordinary transfer.
+- TAR via existing parallel SFTP engine; archive SHA-256 and extracted file SHA-256 always checked before atomic no-replace publication. No source deletion. Download and other protocols retain ordinary transfer.
+- Remote staging may remain after failures; no recursive cleanup of remote trees. Source and destination need additional disk space. Windows build and live SFTP integration not yet verified.
+
+## 1.3.3 — Automatic packed SFTP download (experimental)
+
+Remote Python helper builds an uncompressed TAR and per-file SHA-256 manifest. The client downloads using the existing multi-stream engine, checks archive digest, validates entries against the scanned plan and verifies extracted files before moving the staging directory into place. Source files remain untouched. Unsupported servers use ordinary transfer; failures after packing begins stop the job. Windows integration remains untested.

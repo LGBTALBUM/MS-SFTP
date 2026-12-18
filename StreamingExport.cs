@@ -44,7 +44,7 @@ internal sealed class StreamingExport : IDisposable
         var c=settings.Connect();Stream? stream=null;
         try{
             void Validate(){var a=c.GetAttributes(entry.Path);if(!a.IsRegularFile||a.Size!=entry.Size||(entry.Modified is {} m&&a.LastWriteTimeUtc!=m.UtcDateTime))throw new IOException(I18n.T("來源檔案在傳輸時變動。"));}
-            Validate();stream=c.Open(entry.Path,FileMode.Open,FileAccess.Read);return new Reader(stream,c,Validate);
+            FolderTransfer.CheckRemote(c,entry.Path,false,CancellationToken.None);Validate();stream=c.Open(entry.Path,FileMode.Open,FileAccess.Read);return new Reader(stream,c,Validate);
         }catch{try{stream?.Dispose();}finally{c.Dispose();}throw;}
     }
     void ResetReaders(){for(int i=0;i<readers.Length;i++){var r=readers[i];readers[i]=null;try{r?.Dispose();}catch{}}}
@@ -88,10 +88,10 @@ internal sealed class StreamingExport : IDisposable
                                 if(readers[i]==null){w.Status="Connecting";await Task.Delay(150*i,token).ConfigureAwait(false);readers[i]=open(entry);}
                                 var r=readers[i]!;r.Validate();int done=0;
                                 w.Status="Downloading";r.Stream.Seek(begin+local,SeekOrigin.Begin);
-                                while(done<need){token.ThrowIfCancellationRequested();int n=r.Stream.Read(bytes,local+done,Math.Min(256*1024,need-done));if(n<=0)throw new EndOfStreamException(I18n.T("遠端來源檔案提前結束。"));done+=n;Interlocked.Add(ref w.WireBytes,n);}
+                                while(done<need){token.ThrowIfCancellationRequested();int n=r.Stream.Read(bytes,local+done,Math.Min(256*1024,need-done));if(n<=0)throw new EndOfStreamException(I18n.T("遠端來源檔案提前結束。"));done+=n;Interlocked.Add(ref w.WireBytes,n);if(attempt>1)Interlocked.Add(ref st.RetryPayloadBytes,n);}
                                 r.Validate();w.Status="Waiting";break;
                             }catch(Exception ex) when(attempt<TransferRecovery.Attempts&&!token.IsCancellationRequested&&TransferRecovery.Transient(ex)){
-                                Reset();Interlocked.Increment(ref failures);w.Status=$"Retry {attempt}/{TransferRecovery.Attempts-1}";st.Events.Enqueue(TransferRecovery.RetryMessage(w.Id,begin/segment+part+1,attempt,ex));await Task.Delay(TransferRecovery.Delay(attempt),token).ConfigureAwait(false);
+                                Reset();Interlocked.Increment(ref st.RetryAttempts);Interlocked.Increment(ref failures);w.Status=$"Retry {attempt}/{TransferRecovery.Attempts-1}";st.Events.Enqueue(TransferRecovery.RetryMessage(w.Id,begin/segment+part+1,attempt,ex));await Task.Delay(TransferRecovery.Delay(attempt),token).ConfigureAwait(false);
                             }
                         }
                     }catch{w.Status=token.IsCancellationRequested?"Cancelled":"Failed";batch.Cancel();throw;}

@@ -8,7 +8,7 @@ namespace MsSftp;
 // This is not an OS disk quota or a reservation against other processes.
 internal static class TransferBudget
 {
-    internal sealed record Limits(long MinimumFreeBytes=2147483648L,long MaximumFileBytes=long.MaxValue,int MaximumDirectoryEntries=100000,long MaximumDragCacheBytes=53687091200L,int DragCacheTtlHours=24,int OleEndWaitSeconds=1800,int MaximumTransferHours=48,bool FtpPasvEx=false,string? DragCachePath=null,bool StreamingDragExport=true);
+    internal sealed record Limits(long MinimumFreeBytes=2147483648L,long MaximumFileBytes=long.MaxValue,int MaximumDirectoryEntries=100000,long MaximumDragCacheBytes=53687091200L,int DragCacheTtlHours=24,int OleEndWaitSeconds=1800,int MaximumTransferHours=48,bool FtpPasvEx=false,string? DragCachePath=null,bool StreamingDragExport=false,int WebDavUploadLimitMiBps=0);
     static Limits limits=new();
     static string? dragCache;
     public static string DragCachePath=>dragCache??throw new InvalidOperationException();
@@ -17,6 +17,7 @@ internal static class TransferBudget
     public static TimeSpan OleEndWait=>TimeSpan.FromSeconds(limits.OleEndWaitSeconds);
     public static TimeSpan JobDeadline=>TimeSpan.FromHours(limits.MaximumTransferHours);
     public static bool FtpPasvEx=>limits.FtpPasvEx;
+    public static int WebDavUploadLimitMiBps=>limits.WebDavUploadLimitMiBps;
     public static bool StreamingDragExport=>limits.StreamingDragExport;
     public static void CheckStreamingSelection(IEnumerable<long> sizes){foreach(long size in sizes)if(size<0||size>limits.MaximumFileBytes)throw new IOException(I18n.T("檔案大小超過傳輸預算或目的磁碟可用空間。"));}
     public static void Load(string dataDir)
@@ -25,7 +26,7 @@ internal static class TransferBudget
         string file=Path.Combine(dataDir,"transfer-limits.json");
         if(!File.Exists(file))return;
         var value=JsonSerializer.Deserialize<Limits>(File.ReadAllText(file),new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
-        if(value==null||value.MinimumFreeBytes<0||value.MaximumFileBytes<=0||value.MaximumDragCacheBytes<=0||value.MaximumDirectoryEntries<1||value.MaximumDirectoryEntries>100000||value.DragCacheTtlHours is <1 or >8760||value.OleEndWaitSeconds is <15 or >86400||value.MaximumTransferHours is <1 or >720)
+        if(value==null||value.WebDavUploadLimitMiBps is <0 or >1024||value.MinimumFreeBytes<0||value.MaximumFileBytes<=0||value.MaximumDragCacheBytes<=0||value.MaximumDirectoryEntries<1||value.MaximumDirectoryEntries>100000||value.DragCacheTtlHours is <1 or >8760||value.OleEndWaitSeconds is <15 or >86400||value.MaximumTransferHours is <1 or >720)
             throw new IOException(I18n.T("傳輸資源限制設定無效。"));
         limits=value;
         if(!string.IsNullOrWhiteSpace(value.DragCachePath)){
@@ -130,18 +131,19 @@ internal static class TransferBudget
     // limit is enforced before bytes reach the filesystem, not after a progress event.
     internal sealed class Output : Stream
     {
-        readonly FileStream inner; readonly string path; readonly long cap,expected; long nextCheck;
-        public Output(string path,long expected)
+        readonly FileStream inner; readonly string path; readonly long cap,expected; long nextCheck; bool completed;
+        public Output(string path,long expected,long maximum=long.MaxValue)
         {
-            this.path=path;this.expected=expected;cap=MaxForOutput(path,expected);
-            inner=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            this.path=path;this.expected=expected;cap=Math.Min(MaxForOutput(path,expected),maximum);
+            if(maximum<0||expected>cap)throw new IOException(I18n.T("實際下載量超過傳輸預算。"));
+            inner=SafeMove.OpenResumeFile(path,true);
         }
         void Check(int count)
         {
             if(count<0||Position>cap-count)throw new IOException(I18n.T("實際下載量超過傳輸預算。"));
             if(Position+count>nextCheck){CheckFloor(path,count);nextCheck=Position+8*1048576L;}
         }
-        public void Complete(){inner.Flush(true);ValidateLength(expected,Length);CheckFloor(path);}
+        public void Complete(){inner.Flush(true);ValidateLength(expected,Length);CheckFloor(path);completed=true;}
         public override void Write(byte[] buffer,int offset,int count){Check(count);inner.Write(buffer,offset,count);}
         public override void Write(ReadOnlySpan<byte> buffer){Check(buffer.Length);inner.Write(buffer);}
         public override Task WriteAsync(byte[] buffer,int offset,int count,CancellationToken ct){Check(count);return inner.WriteAsync(buffer,offset,count,ct);}
@@ -154,6 +156,9 @@ internal static class TransferBudget
         public override int Read(byte[] b,int o,int n)=>throw new NotSupportedException();
         public override void Flush()=>inner.Flush();
         public override Task FlushAsync(CancellationToken ct)=>inner.FlushAsync(ct);
-        protected override void Dispose(bool disposing){if(disposing)inner.Dispose();base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){
+            if(disposing){if(!completed){try{SafeMove.DeleteSource(inner,CancellationToken.None);}catch{inner.Dispose();}}else inner.Dispose();}
+            base.Dispose(disposing);
+        }
     }
 }

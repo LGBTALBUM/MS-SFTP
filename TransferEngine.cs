@@ -9,16 +9,38 @@ internal sealed class HostKeyException(string observed, string expected, Excepti
     public string Expected { get; } = expected;
 }
 
-internal sealed record ServerSettings(string Host, int Port, string User, string Password, string Fingerprint)
+internal sealed record ServerSettings(string Host, int Port, string User, string Password, string Fingerprint, ProxySettings? Proxy=null, string SecondaryHost="", int SecondaryPort=22,string KeyPath="",string SecondaryFingerprint="")
 {
+    internal bool Multi => SecondaryHost.Length>0;
+    internal ServerSettings Endpoint(int worker,int attempt) => Multi && (worker+attempt)%2==1 ? this with { Host=SecondaryHost, Port=SecondaryPort, Fingerprint=SecondaryFingerprint, SecondaryHost="", SecondaryFingerprint="" } : this with { SecondaryHost="", SecondaryFingerprint="" };
+    internal PrivateKeyFile? OpenKey()
+    {
+        if(KeyPath.Length==0)return null;
+        if(!Path.IsPathFullyQualified(KeyPath)||KeyPath.Length<3||!char.IsAsciiLetter(KeyPath[0])||KeyPath[1]!=':'||KeyPath[2]!=Path.DirectorySeparatorChar)
+            throw new IOException("SFTP private key must be on a local fixed drive.");
+        string path=Path.GetFullPath(KeyPath);
+        if(new DriveInfo(Path.GetPathRoot(path)!).DriveType!=DriveType.Fixed)
+            throw new IOException("SFTP private key must be on a local fixed drive.");
+        FolderTransfer.CheckLocal(path,false);
+        using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(file.Length is <=0 or >1048576)throw new IOException("Invalid SFTP private key size.");
+        return Password.Length==0?new PrivateKeyFile(file):new PrivateKeyFile(file,Password);
+    }
+    internal ConnectionInfo SshInfo(PrivateKeyFile? key)
+    {
+        if(key==null)return Proxy!=null?ProxyConnectionInfo():new PasswordConnectionInfo(Host,Port,User,System.Text.Encoding.UTF8.GetBytes(Password));
+        var auth=new PrivateKeyAuthenticationMethod(User,key);
+        return Proxy is {} p?new ConnectionInfo(Host,Port,User,p.SshType,p.Host,p.Port,p.User,p.Password,auth)
+            :new ConnectionInfo(Host,Port,User,auth);
+    }
+    internal ConnectionInfo ProxyConnectionInfo()=>Proxy is {} p?new PasswordConnectionInfo(Host,Port,User,System.Text.Encoding.UTF8.GetBytes(Password),p.SshType,p.Host,p.Port,p.User,p.Password):throw new InvalidOperationException();
     public SftpClient Connect()
     {
-        var client = new SftpClient(Host, Port, User, Password)
-        {
-            OperationTimeout = TimeSpan.FromSeconds(60),
-            KeepAliveInterval = TimeSpan.FromSeconds(15),
-            BufferSize = 128 * 1024
-        };
+        using var key=OpenKey();
+        var client = new SftpClient(SshInfo(key));
+        client.OperationTimeout=TimeSpan.FromSeconds(60);
+        client.KeepAliveInterval=TimeSpan.FromSeconds(15);
+        client.BufferSize=128*1024;
         client.ConnectionInfo.Timeout = TimeSpan.FromSeconds(20);
         string? observed = null;
         client.HostKeyReceived += (_, e) =>
@@ -41,13 +63,18 @@ internal sealed class WorkerState(int id)
 {
     public int Id { get; } = id;
     public long WireBytes;
+    public string Endpoint="";
     public long InFlight;
     public volatile string Status = "Waiting";
 }
 
-internal sealed class TransferState(int workers)
+internal sealed class TransferState(int workers, bool upload = false)
 {
     public WorkerState[] Workers { get; } = Enumerable.Range(1, workers).Select(i => new WorkerState(i)).ToArray();
+    public bool Upload { get; } = upload;
+    public long VerificationBytes;
+    public long RetryAttempts;
+    public long RetryPayloadBytes;
     public long Total;
     public long Completed;
     public volatile string Phase = "Preparing";
@@ -60,25 +87,34 @@ internal static class TransferEngine
 
     // One independent SSH transport per worker. No bind, WAN selection or SSH multiplexing.
     public static async Task RunAsync(ServerSettings settings, string local, string remote,
-        bool upload, long chunkSize, bool verify, TransferState state, CancellationToken cancellation, FileStream? lockedSource = null, bool adaptive = true, bool serverHash = false, int verifyWorkers = 8)
+        bool upload, long chunkSize, bool verify, TransferState state, CancellationToken cancellation, FileStream? lockedSource = null, bool adaptive = true, bool serverHash = false, int verifyWorkers = 8, bool resumeDownload = false,bool archiveVerifiedByHelper=false,int workerOffset=0,SftpTransferSlot? slot=null)
     {
+        if(slot!=null && state.Workers.Length!=1)throw new ArgumentException("Slot requires one worker");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var ct = stop.Token;
         ct.ThrowIfCancellationRequested();
-        using var control = settings.Connect();
+        using var ownedControl = slot==null?settings.Connect():null;
+        var control=slot?.Control()??ownedControl!;
         string suffix = ".ms-sftp-" + Guid.NewGuid().ToString("N") + ".part";
         string temp = (upload ? remote : local) + suffix;
         bool created = false, committed = false;
         FileStream? localHandle = null;
+        DownloadResume? resume=null;
+        string? marker=null; byte[]? challenge=null; bool markerCreated=false;
+        if(settings.Multi && !verify && !archiveVerifiedByHelper)
+            throw new IOException(I18n.T("雙端點傳輸需要啟用 SHA-256 驗證。"));
         try
         {
             long size;
             DateTime sourceTime;
+            FolderTransfer.CheckLocal(upload?local:Path.GetDirectoryName(local)!,!upload);
+            FolderTransfer.CheckRemote(control,upload?remote[..Math.Max(1,remote.LastIndexOf('/'))]:remote,upload,ct);
             if (upload)
             {
-                if (control.Exists(remote)) throw new IOException(I18n.T("遠端目的檔案已存在，不會覆寫。"));
+                if (FolderTransfer.RemoteExists(control,remote,ct)) throw new IOException(I18n.T("遠端目的檔案已存在，不會覆寫。"));
                 localHandle = lockedSource ?? new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read);
                 size = localHandle.Length;
+                TransferBudget.CheckStreamingSelection([size]);
                 sourceTime = lockedSource==null?File.GetLastWriteTimeUtc(local):default;
                 if(verify&&serverHash){
                     // Check the server can hash this exact SFTP namespace before sending payload.
@@ -97,22 +133,39 @@ internal static class TransferEngine
                 if (!attr.IsRegularFile) throw new IOException(I18n.T("只支援一般檔案。"));
                 size = attr.Size;
                 if(size<0)throw new IOException(I18n.T("檔案大小超過傳輸預算或目的磁碟可用空間。"));
-                TransferBudget.MaxForOutput(temp,size);
                 sourceTime = attr.LastWriteTimeUtc;
-                localHandle = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.RandomAccess);
-                created = true;
-                localHandle.SetLength(size);
-                TransferBudget.CheckFloor(temp);
+                if(resumeDownload&&DownloadResume.LocalSupported(local)&&DownloadResume.Supported(size==0?0:(size-1)/chunkSize+1)){
+                    resume=new DownloadResume(local,DownloadResume.Identity(settings,local,remote,size,sourceTime,chunkSize),size,chunkSize);
+                    temp=resume.Temp;localHandle=resume.Data;created=true;
+                    if(resume.Existing){
+                        long prior=resume.Completed.Sum(index=>Math.Min(chunkSize,size-index*chunkSize));
+                        Interlocked.Exchange(ref state.Completed,prior);
+                        state.Events.Enqueue(I18n.F("已恢復 {0} 位元組；提交前強制 SHA-256 驗證。",prior));
+                        if(!verify)serverHash=false;
+                        verify=true;
+                    }
+                }else{
+                    if(resumeDownload)state.Events.Enqueue(I18n.T("此目的地或檔案不支援斷點續傳，改為一般下載。"));
+                    TransferBudget.MaxForOutput(temp,size);
+                    localHandle = SafeMove.OpenResumeFile(temp,true);
+                    created = true;
+                    localHandle.SetLength(size);
+                    TransferBudget.CheckFloor(temp);
+                }
+            }
+            if(settings.Multi && upload){
+                marker=temp+".route"; challenge=RandomNumberGenerator.GetBytes(32);
+                using(var m=control.Open(marker,FileMode.CreateNew,FileAccess.Write)){markerCreated=true;m.Write(challenge);m.Flush();}
             }
             Interlocked.Exchange(ref state.Total, size);
             state.Phase = upload ? "Uploading" : "Downloading";
             long chunkCount = size == 0 ? 0 : (size - 1) / chunkSize + 1;
-            var work = new ChunkWork(chunkCount);
+            var work = new ChunkWork(chunkCount,resume?.Completed);
             var gate = new object();
             int maxWorkers=(int)Math.Min(chunkCount,state.Workers.Length);
             var policy=new AdaptivePolicy(maxWorkers,adaptive);
             if(adaptive&&maxWorkers>0)TransferRecovery.ReportLimit(state,0,policy.Limit);
-            long sampleBytes=0;var sampleTime=System.Diagnostics.Stopwatch.StartNew();
+            long sampleBytes=Interlocked.Read(ref state.Completed);var sampleTime=System.Diagnostics.Stopwatch.StartNew();
             void Sample(bool failed=false){
                 long bytes=Interlocked.Read(ref state.Completed)+state.Workers.Sum(w=>Interlocked.Read(ref w.InFlight));double seconds=sampleTime.Elapsed.TotalSeconds;
                 if(!failed&&seconds<5)return;
@@ -125,10 +178,11 @@ internal static class TransferEngine
                 SftpClient? client = null;
                 Stream? stream = null;
                 byte[] buffer = new byte[256 * 1024];
-                void Reset()
+                void Reset(bool discard=false)
                 {
                     try { stream?.Dispose(); } catch { }
-                    try { client?.Dispose(); } catch { }
+                    if(slot==null){try { client?.Dispose(); } catch { }}
+                    else if(discard)slot.DropData();
                     stream = null; client = null;
                 }
                 try
@@ -153,10 +207,17 @@ internal static class TransferEngine
                                 {
                                     worker.Status = "Connecting";
                                     await Task.Delay(Math.Min(2000,150*(worker.Id-1)),ct).ConfigureAwait(false);
-                                    client = settings.Connect();
+                                    var endpoint=settings.Endpoint(worker.Id+workerOffset,item.Attempt);
+                                    client = slot?.Data(endpoint)??endpoint.Connect();
+                                    if(settings.Multi){
+                                        FolderTransfer.CheckRemote(client,upload?temp:remote,false,ct);
+                                        if(upload){using var m=client.Open(marker!,FileMode.Open,FileAccess.Read);byte[] observed=new byte[32];m.ReadExactly(observed);if(!observed.AsSpan().SequenceEqual(challenge!)||m.ReadByte()!=-1)throw new IOException(I18n.T("Endpoint namespace mismatch"));}
+                                        else {var a=client.GetAttributes(remote);if(!a.IsRegularFile||a.Size!=size||a.LastWriteTimeUtc!=sourceTime)throw new IOException(I18n.T("Endpoint source mismatch"));}
+                                    }
+                                    worker.Endpoint=endpoint.Host+":"+endpoint.Port;
                                     stream = client.Open(upload ? temp : remote, FileMode.Open, upload ? FileAccess.Write : FileAccess.Read);
                                 }
-                                worker.Status = $"Chunk {index + 1}/{chunkCount}";
+                                worker.Status = $"Chunk {index + 1}/{chunkCount}"+(settings.Multi?" · "+worker.Endpoint:"");
                                 stream!.Seek(start, SeekOrigin.Begin);
                                 long moved = 0;
                                 while (moved < length)
@@ -174,20 +235,26 @@ internal static class TransferEngine
                                     {
                                         n = stream.Read(buffer, 0, count);
                                         if (n == 0) throw new EndOfStreamException(I18n.T("遠端來源檔案提前結束。"));
+                                        Interlocked.Add(ref worker.WireBytes, n);
+                                        if(item.Attempt>1) Interlocked.Add(ref state.RetryPayloadBytes,n);
                                         RandomAccess.Write(handle, buffer.AsSpan(0, n), start + moved);
                                     }
                                     moved += n;
-                                    Interlocked.Add(ref worker.WireBytes, n);
+                                    if(upload){Interlocked.Add(ref worker.WireBytes, n);if(item.Attempt>1) Interlocked.Add(ref state.RetryPayloadBytes,n);}
                                     Interlocked.Exchange(ref worker.InFlight, moved);
                                 }
                                 if (upload) stream.Flush();
-                                Interlocked.Add(ref state.Completed, length);
-                                Interlocked.Exchange(ref worker.InFlight, 0);
-                                lock(gate){work.Complete();Sample();}
+                                lock(gate){
+                                    resume?.Record(index);
+                                    Interlocked.Add(ref state.Completed,length);
+                                    Interlocked.Exchange(ref worker.InFlight,0);
+                                    work.Complete();Sample();
+                                }
                             }
                             catch (Exception ex) when (item.Attempt < TransferRecovery.Attempts && !ct.IsCancellationRequested && TransferRecovery.Transient(ex))
                             {
-                                Reset();
+                                Interlocked.Increment(ref state.RetryAttempts);
+                                Reset(discard:true);
                                 Interlocked.Exchange(ref worker.InFlight, 0);
                                 worker.Status = $"Retry {item.Attempt}/{TransferRecovery.Attempts-1}";
                                 state.Events.Enqueue(TransferRecovery.RetryMessage(worker.Id,index+1,item.Attempt,ex));
@@ -226,7 +293,7 @@ internal static class TransferEngine
             {
                 localHandle.Flush(true);
                 var attr = control.GetAttributes(remote);
-                if (attr.Size != size || attr.LastWriteTimeUtc != sourceTime) throw new IOException(I18n.T("遠端來源檔案在傳輸時變動。"));
+                if (!attr.IsRegularFile || attr.Size != size || attr.LastWriteTimeUtc != sourceTime) {resume?.Reset();throw new IOException(I18n.T("遠端來源檔案在傳輸時變動。"));}
             }
             if (verify)
             {
@@ -235,12 +302,15 @@ internal static class TransferEngine
                 byte[] a = Hash(localHandle, size, ct);
                 if(!serverHash)state.Events.Enqueue(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size));
                 byte[] b = serverHash?ServerHash.Sftp(settings,upload?temp:remote,ct):HashRemoteParallel(settings,control,upload?temp:remote,size,verifyWorkers,state,ct);
-                if (!a.AsSpan().SequenceEqual(b)) throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));
+                if (!a.AsSpan().SequenceEqual(b)) {resume?.Reset();throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));}
+                if(!upload){var latest=control.GetAttributes(remote);if(!latest.IsRegularFile||latest.Size!=size||latest.LastWriteTimeUtc!=sourceTime){resume?.Reset();throw new IOException(I18n.T("遠端來源檔案在傳輸時變動。"));}}
             }
             ct.ThrowIfCancellationRequested();
+            FolderTransfer.CheckLocal(upload?local:Path.GetDirectoryName(local)!,!upload);
+            FolderTransfer.CheckRemote(control,upload?remote[..Math.Max(1,remote.LastIndexOf('/'))]:remote,upload,ct);
             if (upload)
             {
-                if (control.Exists(remote)) throw new IOException(I18n.T("遠端目的檔案在傳輸時出現，取消提交。"));
+                if (FolderTransfer.RemoteExists(control,remote,ct)) throw new IOException(I18n.T("遠端目的檔案在傳輸時出現，取消提交。"));
                 control.RenameFile(temp, remote); // standard SFTP rename, not POSIX overwrite
             }
             else
@@ -251,6 +321,7 @@ internal static class TransferEngine
                 File.Move(temp, local, overwrite: false);
             }
             committed = true;
+            resume?.Finish();
             // For a destructive upload verify the final name, not only the temporary file.
             if(lockedSource!=null){
                 if(!upload||!verify)throw new InvalidOperationException();
@@ -263,15 +334,21 @@ internal static class TransferEngine
         }
         finally
         {
+            if(markerCreated)try{control.DeleteFile(marker!);}catch{state.Events.Enqueue(I18n.F("Endpoint probe may remain: {0}",marker??"" ));}
+            if(resume!=null){
+                resume.Dispose();
+                if(!committed)state.Events.Enqueue(I18n.F("續傳暫存已保留：{0}",temp));
+            }
+            bool removedLocal=false;
+            if(created&&!committed&&resume==null&&!upload&&localHandle!=null){
+                try{SafeMove.DeleteSource(localHandle,CancellationToken.None);localHandle=null;removedLocal=true;}
+                catch{state.Events.Enqueue(I18n.T("暫存檔可能仍存在：")+temp);}
+            }
             if(lockedSource==null)localHandle?.Dispose();
-            if (created && !committed)
+            if (created && !committed && resume==null)
             {
-                try
-                {
-                    if (upload) { if (control.Exists(temp)) control.DeleteFile(temp); }
-                    else File.Delete(temp);
-                }
-                catch { state.Phase = "Incomplete; temporary file may remain: " + temp; }
+                if(upload){try{if(control.Exists(temp))control.DeleteFile(temp);}catch{state.Phase="Incomplete; temporary file may remain: "+temp;}}
+                else if(!removedLocal&&localHandle==null)state.Events.Enqueue(I18n.T("暫存檔可能仍存在：")+temp);
             }
         }
     }
@@ -294,9 +371,9 @@ internal static class TransferEngine
                         ct.ThrowIfCancellationRequested();
                         if(readers[i].Client==null){if(ct.WaitHandle.WaitOne(100*i))ct.ThrowIfCancellationRequested();var c=settings.Connect();readers[i]=(c,null);readers[i]=(c,c.OpenRead(path));}
                         var stream=readers[i].Stream!;stream.Seek(begin+start,SeekOrigin.Begin);int got=0;
-                        while(got<need){ct.ThrowIfCancellationRequested();int n=stream.Read(data,start+got,need-got);if(n<=0)throw new IOException(I18n.T("驗證讀取長度不符。"));got+=n;Interlocked.Add(ref received,n);}
+                        while(got<need){ct.ThrowIfCancellationRequested();int n=stream.Read(data,start+got,need-got);if(n<=0)throw new IOException(I18n.T("驗證讀取長度不符。"));got+=n;Interlocked.Add(ref received,n);Interlocked.Add(ref state.VerificationBytes,n);}
                         break;
-                    }catch(Exception ex) when(attempt<TransferRecovery.Attempts&&!ct.IsCancellationRequested&&TransferRecovery.Transient(ex)){Close(i);if(ct.WaitHandle.WaitOne(TransferRecovery.Delay(attempt)))ct.ThrowIfCancellationRequested();}
+                    }catch(Exception ex) when(attempt<TransferRecovery.Attempts&&!ct.IsCancellationRequested&&TransferRecovery.Transient(ex)){Interlocked.Increment(ref state.RetryAttempts);Close(i);if(ct.WaitHandle.WaitOne(TransferRecovery.Delay(attempt)))ct.ThrowIfCancellationRequested();}
                 })).ToArray();Task.WhenAll(tasks).GetAwaiter().GetResult();hash.AppendData(data,0,length);offset+=length;
             }
             using var end=control.OpenRead(path);end.Seek(size,SeekOrigin.Begin);if(end.ReadByte()!=-1||control.GetAttributes(path).Size!=size)throw new IOException(I18n.T("驗證讀取長度不符。"));

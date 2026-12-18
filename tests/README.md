@@ -1,4 +1,4 @@
-# MS SFTP 1.0.0 security regression
+# MS SFTP 1.3.0 security regression
 
 Windows + .NET 10 SDK + Node.js 22 (no extra npm or test-framework package). From the project root:
 
@@ -25,4 +25,6 @@ The deterministic seed can be replaced with another integer. The console prints 
 
 ## Current verification
 
-The v0.10.0 Windows runner previously returned 12 passed, 0 failed in the user environment. The current runner contains 14 test groups, adding adaptive policy / retry ownership and server hash command / strict response parsing. The v1.0.0 package must be re-tested on Windows; the authoring environment has no .NET SDK or Windows. See SECURITY-TESTS.md for remaining manual cases.
+The v0.10.0 Windows runner previously returned 12 passed, 0 failed in the user environment. The current runner contains 18 test groups, including adaptive policy / retry ownership, server hash command / strict response parsing and traffic payload accounting. The v1.3.0 package must be re-tested on Windows; the authoring environment has no .NET SDK or Windows. See SECURITY-TESTS.md for remaining manual cases.
+
+- Persistent resume: checkpoint identity, exclusive handle, torn journal tail, invalid index, missing-chunk ownership, reset and cleanup. No live SFTP restart simulation in this test.

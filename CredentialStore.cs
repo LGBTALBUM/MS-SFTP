@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 namespace MsSftp;
-internal sealed record LoginProfile(string Protocol,string Host,int Port,string User,string Password,string Root);
+internal sealed record LoginProfile(string Protocol,string Host,int Port,string User,string Password,string Root,ProxySettings? Proxy=null,string SecondaryHost="",int SecondaryPort=22,string KeyPath="");
 internal static class CredentialStore
 {
     static string FileName(string dir)=>Path.Combine(dir,"login.dpapi");

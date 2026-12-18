@@ -74,9 +74,9 @@ internal sealed class VirtualFileDrop : ComDataObject, IShellAsyncCapability
         string msg=I18n.F("OLE Async EndOperation：HRESULT=0x{0:X8}，Effect=0x{1:X8}；遠端原檔保留。", result, effect);
         if(result!=0)report(msg);else diagnostic(msg);return 0;
     }
-    internal void FinishDrag()
+    internal void FinishDrag(bool accepted)
     {
-        lock(lifecycle){dragReturned=true;lastIdle=System.Diagnostics.Stopwatch.GetTimestamp();if(!asyncStarted||asyncEnded)ReleaseAsyncReference();}
+        lock(lifecycle){dragReturned=true;lastIdle=System.Diagnostics.Stopwatch.GetTimestamp();if(!accepted)expired=true;if(expired||!asyncStarted||asyncEnded)ReleaseAsyncReference();}
     }
     void ReleaseAsyncReference(){if(asyncReference!=IntPtr.Zero){var ptr=asyncReference;asyncReference=IntPtr.Zero;Marshal.Release(ptr);}}
 
@@ -106,7 +106,7 @@ internal sealed class VirtualFileDrop : ComDataObject, IShellAsyncCapability
         {
             Interlocked.Increment(ref contentRequests);
             // Shell is told not to render while still dragging; do not download on hover.
-            if(!released()&&!AsyncStarted)
+            if(!released())
             {
                 Interlocked.Increment(ref earlyContentRequests);
                 throw new COMException(I18n.T("File contents are available after drop"),unchecked((int)0x8000000A));

@@ -34,7 +34,8 @@ internal static class ServerHash
     internal static byte[] Sftp(ServerSettings settings,string path,CancellationToken ct,bool probe=false)
     {
         ct.ThrowIfCancellationRequested();
-        using var client=new SshClient(settings.Host,settings.Port,settings.User,settings.Password);
+        using var key=settings.OpenKey();
+        using var client=new SshClient(settings.SshInfo(key));
         client.ConnectionInfo.Timeout=TimeSpan.FromSeconds(20);
         client.KeepAliveInterval=TimeSpan.FromSeconds(15);
         string? observed=null;

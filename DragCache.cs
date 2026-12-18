@@ -37,14 +37,16 @@ internal sealed class DragCache : IDisposable
     }
     // Call only when no new consumer can obtain the path/stream from this job.
     // CF_HDROP has no completion notification: advertised paths get a TTL grace period.
-    public void Release(string folder,bool deferred=false)
+    public void Release(string folder,bool deferred=false,bool confirmed=false)
     {
         lock(gate){
             if(run==null||!string.Equals(Path.GetDirectoryName(folder),run,StringComparison.OrdinalIgnoreCase)||!Guid.TryParseExact(Path.GetFileName(folder),"N",out _))return;
-            released[folder]=deferred?DateTime.UtcNow+TransferBudget.CacheTtl:DateTime.UtcNow;
+            var due=deferred?DateTime.UtcNow+TransferBudget.CacheTtl:DateTime.UtcNow;
+            // A later selection change must never shorten an advertised file's lease.
+            if(confirmed||!released.TryGetValue(folder,out var previous)||due>previous)released[folder]=due;
         }
     }
-    static bool TryRemoveFolder(string path,DateTime? cutoff=null)
+    bool TryRemoveFolder(string path,DateTime? cutoff=null)
     {
         try{
             var folder=new DirectoryInfo(path);
@@ -54,14 +56,13 @@ internal sealed class DragCache : IDisposable
             var files=folder.EnumerateFiles().Take(100001).ToArray();
             if(files.Length>100000||files.Any(f=>!Plain(f)||(cutoff.HasValue&&f.LastWriteTimeUtc>cutoff.Value)))return false;
             foreach(var file in files){
-                // Do not use File.Delete: the file could have an active reader
-                // that granted share-delete. No check-then-delete gap here.
-                try{using var exclusive=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.None,4096,FileOptions.DeleteOnClose);}
-                catch(FileNotFoundException){}catch(IOException){}catch(UnauthorizedAccessException){}
+                try{using var handle=SafeMove.OpenCacheDelete(file.FullName,root,false);SafeMove.DeleteManagement(handle);}
+                catch(FileNotFoundException){}catch(IOException){}catch(UnauthorizedAccessException){}catch(System.ComponentModel.Win32Exception){}
             }
             if(folder.EnumerateFileSystemInfos().Any())return false;
-            folder.Delete(false);return true;
-        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+            using(var handle=SafeMove.OpenCacheDelete(path,root,true))SafeMove.DeleteManagement(handle);
+            return true;
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}catch(System.ComponentModel.Win32Exception){return false;}
     }
     public int Sweep(TimeSpan ttl)
     {
@@ -86,8 +87,9 @@ internal sealed class DragCache : IDisposable
                         foreach(var folder in folders)if(!TryRemoveFolder(folder.FullName,cutoff))all=false;
                         if(!all)continue;
                     }
-                    File.Delete(marker);d.Delete(false);removed++;
-                }catch(IOException){}catch(UnauthorizedAccessException){}
+                    using(var h=SafeMove.OpenCacheDelete(marker,root,false))SafeMove.DeleteManagement(h);
+                    using(var h=SafeMove.OpenCacheDelete(d.FullName,root,true))SafeMove.DeleteManagement(h);removed++;
+                }catch(IOException){}catch(UnauthorizedAccessException){}catch(System.ComponentModel.Win32Exception){}
             }
             return removed;
         }

@@ -20,6 +20,90 @@ internal static class SafeMove
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool SetFileInformationByHandle(SafeFileHandle handle,int kind,ref int info,uint size);
 
+    internal readonly record struct Identity(uint Volume,ulong Index,long Size,long LastWrite,long Created);
+    static long Time(System.Runtime.InteropServices.ComTypes.FILETIME t)=>(long)(uint)t.dwLowDateTime|((long)t.dwHighDateTime<<32);
+    internal static Identity Identify(SafeFileHandle handle)
+    {
+        if(!GetFileInformationByHandle(handle,out var info))throw new Win32Exception(Marshal.GetLastWin32Error());
+        return new(info.Volume,((ulong)info.IndexHigh<<32)|info.IndexLow,((long)info.SizeHigh<<32)|info.SizeLow,Time(info.Write),Time(info.Creation));
+    }
+    internal static SafeFileHandle OpenManagement(string path,bool directory,bool destructive)
+    {
+        FolderTransfer.CheckLocal(path,directory);
+        string full=Path.GetFullPath(path),root=Path.GetPathRoot(full)??"";
+        if(root.Length!=3||new DriveInfo(root).DriveType!=DriveType.Fixed||full[3..].Contains(':'))
+            throw new IOException("Stable file identity requires a local fixed disk");
+        // Open the actual object without following a final-component reparse point.
+        // No sharing for write or delete; pin the object for the operation.
+        var h=Open(full,0x80u|(destructive?0x10000u:0u),1,IntPtr.Zero,3,0x02200000u,IntPtr.Zero);
+        if(h.IsInvalid){int error=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(error);}
+        try{
+            if(!GetFileInformationByHandle(h,out var info))throw new Win32Exception(Marshal.GetLastWin32Error());
+            if((info.Attributes&0x400u)!=0||((info.Attributes&0x10u)!=0)!=directory||(!directory&&info.Links!=1))throw new IOException("Unsafe file identity");
+            var resolved=new StringBuilder(32768);uint n=FinalPath(h,resolved,(uint)resolved.Capacity,0);
+            if(n==0||n>=resolved.Capacity||!string.Equals(resolved.ToString(),SecurityHardening.ExtendedPath(full),StringComparison.OrdinalIgnoreCase))throw new IOException("File path changed");
+            return h;
+        }catch{h.Dispose();throw;}
+    }
+    [DllImport("kernel32.dll",EntryPoint="SetFileInformationByHandle",SetLastError=true)]
+    static extern bool SetFileInfo(SafeFileHandle handle,int kind,IntPtr info,uint size);
+    internal static void DeleteManagement(SafeFileHandle handle)
+    {
+        int delete=1;
+        if(!SetFileInformationByHandle(handle,4,ref delete,4))throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+    internal static void RenameManagement(SafeFileHandle handle,string destination)
+    {
+        byte[] bytes=Encoding.Unicode.GetBytes(destination);
+        int rootOffset=IntPtr.Size==8?8:4, lengthOffset=rootOffset+IntPtr.Size, nameOffset=lengthOffset+4;
+        int size=checked(nameOffset+bytes.Length+2);
+        IntPtr native=Marshal.AllocHGlobal(size);
+        try{
+            Marshal.Copy(new byte[size],0,native,size);
+            Marshal.WriteInt32(native,lengthOffset,bytes.Length);
+            Marshal.Copy(bytes,0,native+nameOffset,bytes.Length);
+            if(!SetFileInfo(handle,3,native,(uint)size))throw new Win32Exception(Marshal.GetLastWin32Error());
+        }finally{Marshal.FreeHGlobal(native);}
+    }
+    // Pin and verify a cache object before deleting it. No path-based delete fallback.
+    internal static SafeFileHandle OpenCacheDelete(string path,string root,bool directory)
+    {
+        string full=Path.GetFullPath(path),basePath=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        string relative=Path.GetRelativePath(basePath,full);
+        if(relative=="."||Path.IsPathRooted(relative)||relative==".."||relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal))
+            throw new IOException("Cache path outside root");
+        string drive=Path.GetPathRoot(full)??"";
+        if(drive.Length!=3||new DriveInfo(drive).DriveType!=DriveType.Fixed||full[3..].Contains(':'))
+            throw new IOException("Cache deletion requires a local fixed disk");
+        FolderTransfer.CheckLocal(full,directory);
+        var h=Open(SecurityHardening.ExtendedPath(full),directory?0x10080u:0x80010000u,1,IntPtr.Zero,3,0x02200000u,IntPtr.Zero);
+        if(h.IsInvalid){int error=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(error);}
+        try{
+            if(!GetFileInformationByHandle(h,out var info))throw new Win32Exception(Marshal.GetLastWin32Error());
+            if((info.Attributes&0x400u)!=0||((info.Attributes&0x10u)!=0)!=directory||(!directory&&info.Links!=1))
+                throw new IOException("Unsafe cache object");
+            var resolved=new StringBuilder(32768);uint n=FinalPath(h,resolved,(uint)resolved.Capacity,0);
+            if(n==0||n>=resolved.Capacity||!string.Equals(resolved.ToString(),SecurityHardening.ExtendedPath(full),StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Cache object path changed");
+            return h;
+        }catch{h.Dispose();throw;}
+    }
+    internal static void DeleteLocalObject(string path,bool directory)
+    {
+        using var handle=OpenCacheDelete(path,Path.GetDirectoryName(path)!,directory);
+        DeleteManagement(handle);
+    }
+    internal static byte[] HashAndDeleteTemp(string path,CancellationToken ct)
+    {
+        using var handle=OpenCacheDelete(path,Path.GetDirectoryName(path)!,false);
+        using var stream=new FileStream(handle,FileAccess.Read);
+        try{
+            using var hash=System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            byte[] buffer=new byte[256*1024];int n;
+            while((n=stream.Read(buffer))>0){ct.ThrowIfCancellationRequested();hash.AppendData(buffer,0,n);}
+            return hash.GetHashAndReset();
+        }finally{DeleteManagement(handle);}
+    }
     public static FileStream OpenSource(string path)
     {
         string full=Path.GetFullPath(path);
@@ -40,11 +124,28 @@ internal static class SafeMove
                 throw new IOException(I18n.T("安全移動僅支援單一連結的一般檔案。"));
             var resolved=new StringBuilder(32768);
             uint n=FinalPath(handle,resolved,(uint)resolved.Capacity,0);
-            if(n==0||n>=resolved.Capacity||!string.Equals(resolved.ToString(),@"\\?\"+full,StringComparison.OrdinalIgnoreCase))
+            if(n==0||n>=resolved.Capacity||!string.Equals(resolved.ToString(),SecurityHardening.ExtendedPath(full),StringComparison.OrdinalIgnoreCase))
                 throw new IOException(I18n.T("安全移動拒絕重解析點及其子路徑。"));
             return new FileStream(handle,FileAccess.Read,4096,false);
         }
         catch {handle.Dispose();throw;}
+    }
+    internal static FileStream OpenResumeFile(string path,bool create)
+    {
+        string full=Path.GetFullPath(path);
+        DragCache.CheckAncestors(Path.GetDirectoryName(full)!);
+        // GENERIC_READ | GENERIC_WRITE | DELETE, no sharing, CREATE_NEW / OPEN_EXISTING,
+        // OPEN_REPARSE_POINT. Never follow an existing final-component symlink.
+        var handle=Open(SecurityHardening.ExtendedPath(full),0xc0010000u,0,IntPtr.Zero,create?1u:3u,0x10200000u,IntPtr.Zero);
+        if(handle.IsInvalid){int error=Marshal.GetLastWin32Error();handle.Dispose();throw new Win32Exception(error);}
+        try{
+            if(!GetFileInformationByHandle(handle,out var info))throw new Win32Exception(Marshal.GetLastWin32Error());
+            if((info.Attributes&0x410u)!=0||info.Links!=1)throw new IOException(I18n.T("續傳暫存無效或不完整；請檢查暫存檔後再重試。"));
+            var resolved=new StringBuilder(32768);
+            uint n=FinalPath(handle,resolved,(uint)resolved.Capacity,0);
+            if(n==0||n>=resolved.Capacity||!string.Equals(resolved.ToString(),SecurityHardening.ExtendedPath(full),StringComparison.OrdinalIgnoreCase))throw new IOException(I18n.T("續傳暫存無效或不完整；請檢查暫存檔後再重試。"));
+            return new FileStream(handle,FileAccess.ReadWrite,4096,false);
+        }catch{handle.Dispose();throw;}
     }
     public static void DeleteSource(FileStream source,CancellationToken ct)
     {

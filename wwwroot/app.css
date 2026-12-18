@@ -40,3 +40,118 @@ body{min-width:0;min-height:0;overflow:hidden}
 .cache-status{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;font-size:12px;color:var(--muted);padding:2px 0}.cache-status progress{width:100px;height:8px;accent-color:var(--accent)}.cache-status #cacheAvailable{margin-left:auto}
 
 .suspicious-name{color:#a34c18;font-weight:750;direction:ltr;unicode-bidi:isolate}@media(prefers-color-scheme:dark){.suspicious-name{color:#ffc184}}
+
+.traffic-stats{flex:none;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;line-height:1.5;padding:6px 9px;border:1px solid var(--border);border-radius:9px;background:var(--soft);font-variant-numeric:tabular-nums}.traffic-stats[hidden]{display:none}
+
+/* One surface: the native caption and embedded content use matching tints.
+   No simulated desktop transparency; the native OLE/WebView HWNDs stay opaque. */
+body{background:linear-gradient(100deg,#ffecf6 0%,#fff7fb 76%);}
+#root,body:not([data-native="connection"]) #root{padding:0 1px 1px;gap:4px}
+#workspace{border:0;border-radius:0;background:none}
+.floating-window,.floating-window.active{border:0;border-radius:0;background:transparent;box-shadow:none}
+body:not([data-native="connection"]) .window-titlebar{height:27px;justify-content:flex-end;background:transparent;border-bottom:1px solid var(--border);padding:0 10px}
+body:not([data-native="connection"]) .window-caption{display:none}
+.window-content{background:transparent}
+.proxy-row{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;margin-top:7px;padding:6px 8px;background:var(--soft);border:1px solid var(--border);border-radius:9px}
+.proxy-row>label{display:flex;gap:6px;align-items:center;font-size:12px}
+.proxy-row select{font:inherit;color:inherit;background:var(--field);border:1px solid var(--border);border-radius:7px;padding:4px 7px}
+.proxy-fields{display:grid;grid-template-columns:minmax(100px,1.5fr) 75px minmax(80px,1fr) minmax(80px,1fr);width:100%;gap:6px}
+.proxy-fields[hidden]{display:none!important}.proxy-fields label{font-size:11px}.proxy-fields input{font-size:12px;padding:5px 7px;margin-top:3px;border-radius:7px}
+@container(max-width:540px){.proxy-fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+@media(prefers-color-scheme:dark){body{background:linear-gradient(100deg,#392637 0%,#2b2131 76%)}}
+@media(forced-colors:active){body{background:Canvas}.floating-window,.window-content{background:Canvas;color:CanvasText}}
+
+/* Connection is a compact form, not a full-height file browser. Its natural
+   height is measured by the native shell; manually shorter windows scroll. */
+body[data-native="connection"]{overflow-x:hidden;overflow-y:auto}
+body[data-native="connection"] #root{height:auto;min-height:0;overflow:visible;padding-bottom:8px}
+body[data-native="connection"] #workspace{flex:none;overflow:visible}
+body[data-native="connection"] .floating-window{height:auto!important;overflow:visible}
+body[data-native="connection"] .connection-card{flex:none;overflow:visible}
+body[data-native="connection"] #notice:empty{display:none}
+
+/* Intrinsic console layout: no inherited six-row grid or flex shrink. */
+body[data-native="connection"] #root{display:block;height:auto;min-height:0;padding:0 1px 8px}
+body[data-native="connection"] .app-header{margin-bottom:4px}
+body[data-native="connection"] #workspace{display:block;height:auto;min-height:0;overflow:visible}
+body[data-native="connection"] [data-window="connection"]{display:block;container-type:inline-size;position:relative;height:auto!important;min-height:0;overflow:visible}
+body[data-native="connection"] .connection-card{display:flex;flex:none;flex-direction:column;height:auto;min-height:0;overflow:visible}
+body[data-native="connection"] .connection-card>*{flex-shrink:0}
+
+.manage-bar{display:flex;flex-wrap:wrap;gap:4px;flex:none;align-items:center}.manage-bar button{padding:4px 9px;font-size:11px}.manage-bar input{width:140px;padding:4px 8px}.manage-bar [hidden]{display:none!important}.column-resizer{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:col-resize;touch-action:none;border-right:1px solid var(--border);z-index:3}.column-resizer:hover,.column-resizer:active{background:var(--accent)}th{padding-right:13px}
+
+#keyFields[hidden],#keyFields [hidden]{display:none!important}
+
+/* File actions */
+.pane.window-content{gap:8px;padding:10px}
+.manage-bar{display:flex;flex-wrap:nowrap;gap:3px;width:max-content;max-width:100%;padding:3px 5px;border:1px solid var(--border);border-radius:10px;background:var(--soft)}
+.manage-bar button,.manage-editor button{display:grid;place-items:center;width:32px;height:32px;padding:0;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--header);box-shadow:none;flex:none}
+.manage-bar svg,.manage-editor svg{width:19px;height:19px;display:block}
+.manage-bar button:hover:not(:disabled),.manage-editor button:hover:not(:disabled){transform:none;background:var(--surface);border-color:var(--border);color:var(--header)}
+.manage-bar button:focus-visible,.manage-editor button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.manage-bar button:disabled{opacity:.34}
+.manage-bar button[data-manage="paste"]{margin-right:9px;position:relative}
+.manage-bar button[data-manage="paste"]::after{content:"";position:absolute;right:-7px;top:6px;bottom:6px;width:1px;background:var(--border)}
+.manage-bar button[data-manage="delete"]:hover:not(:disabled){color:#b83e61;background:#ffe5ed}
+.manage-editor{display:flex;align-items:center;gap:6px;flex:none}
+.manage-editor:not(:has(input:not([hidden]))),.manage-editor [hidden]{display:none!important}
+.manage-editor input{flex:1;min-width:0;padding:6px 10px;border-radius:8px}
+.manage-editor button{background:var(--soft);border-color:var(--border)}
+.pane .path{align-items:stretch;gap:6px}
+.pane .path input{flex:1;padding:7px 10px;border-radius:9px}
+.pane .path button{padding:5px 12px;border-radius:9px;font-size:12px}
+.pane .file-scroll{border-radius:9px}
+.pane .file-scroll table{min-width:440px}
+.pane .file-scroll th,.pane .file-scroll td{padding-block:6px}
+.pane .drop-hint{display:none}
+.pane.dragover .drop-hint{display:block;flex:none}
+.pane-actions{justify-content:space-between;gap:6px}
+.pane-actions .hint{font-size:10px;opacity:.85;overflow:hidden;text-overflow:ellipsis}
+@container (max-width:420px){.pane.window-content{padding:7px;gap:5px}.manage-bar button{width:29px;height:29px}.manage-bar svg{width:17px;height:17px}.pane-actions .hint{display:none}}
+
+.advanced-card{display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0}
+.advanced-section{min-width:0;margin:0;padding:8px 10px 10px;border:1px solid var(--border);border-radius:10px;background:var(--soft)}
+.advanced-section legend{padding:0 5px;font-weight:750;font-size:12px;color:var(--header)}
+.advanced-section .proxy-row{margin:0;padding:0;border:0;background:transparent}
+.advanced-section .proxy-fields{margin-top:5px}
+.advanced-section .options{margin:0;gap:10px 14px;align-items:center}
+.advanced-section [hidden]{display:none!important}
+.advanced-actions{display:flex;justify-content:flex-end;gap:7px;flex:none}
+.advanced-actions button{padding:6px 14px;border-radius:9px}
+#advancedNotice:empty{display:none}
+
+.advanced-section[hidden]{display:none!important}
+
+
+/* Compact connection console. The launcher belongs to the header. */
+body[data-native="connection"] .app-header{
+  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;
+  gap:8px 12px;padding:3px 5px 5px;margin:0;
+}
+body[data-native="connection"] .app-header .app-tools{grid-column:2;grid-row:1}
+body[data-native="connection"] .app-header .window-launchers{
+  grid-column:3;grid-row:1;border:0;padding:0;gap:4px;justify-content:flex-end;flex-wrap:wrap;
+}
+body[data-native="connection"] .app-header .window-tool{min-height:28px;padding:4px 7px}
+body[data-native="connection"] .app-header .window-tool svg{width:16px;height:16px}
+body[data-native="connection"] #root{padding:0 2px 3px}
+body[data-native="connection"] .connection-card{padding:6px 8px;gap:6px;border-radius:10px}
+body[data-native="connection"] .protocol-row{gap:6px 9px;align-items:center}
+body[data-native="connection"] .fields{gap:7px}
+body[data-native="connection"] .fields input{margin-top:3px;padding:6px 9px}
+body[data-native="connection"] .cache-status{padding:1px 0 0;gap:4px 9px}
+body[data-native="connection"] .cache-status progress{width:80px}
+body[data-native="connection"] #keyFields{margin:0;padding:4px 6px}
+body[data-native="connection"] #keyFields[hidden]{display:none!important}
+@media(max-width:880px){
+  body[data-native="connection"] .app-header{grid-template-columns:minmax(0,1fr) auto}
+  body[data-native="connection"] .app-header .window-launchers{grid-column:1/-1;grid-row:2}
+  body[data-native="connection"] .app-header .app-tools{grid-column:2;grid-row:1}
+}
+@media(max-width:480px){
+  body[data-native="connection"] .app-header .window-tool{padding:4px 5px}
+}
+
+.manage-bar{flex-wrap:wrap}
+.manage-bar #remoteUpload{margin-left:7px;position:relative}
+.manage-bar #remoteUpload::before{content:"";position:absolute;left:-6px;top:6px;bottom:6px;width:1px;background:var(--border)}

@@ -8,5 +8,6 @@
   "MaximumTransferHours": 48,
   "FtpPasvEx": false,
   "DragCachePath": null,
-  "StreamingDragExport": true
+  "StreamingDragExport": false,
+  "WebDavUploadLimitMiBps": 0
 }

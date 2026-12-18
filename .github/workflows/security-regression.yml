@@ -1,4 +1,4 @@
-name: Security regression
+name: Security regression and release
 on:
   push:
   pull_request:
@@ -6,11 +6,25 @@ on:
 permissions:
   contents: read
 jobs:
+  packed-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Packed helper tests
+        run: python tests/packed-helper-tests.py
   windows:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -24,11 +38,11 @@ jobs:
         run: dotnet package list --project MS-SFTP.csproj --vulnerable --include-transitive
 
   publish:
-    name: Publish ${{ matrix.rid }}
-    needs: windows
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    name: Installer ${{ matrix.rid }}
+    needs: [windows, packed-linux]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -49,32 +63,121 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Publish self-contained Windows application
+      - name: Publish and verify executable architecture
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'publish-${{ matrix.rid }}'
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$out"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Join-Path $out 'MS-SFTP.exe'
-          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing executable: $exe" }
-          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead((Join-Path $out 'MS-SFTP.exe')))
           try {
             if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header' }
             $reader.BaseStream.Position = 0x3c
-            $peOffset = $reader.ReadInt32()
-            $reader.BaseStream.Position = $peOffset
+            $offset = $reader.ReadInt32()
+            $reader.BaseStream.Position = $offset
             if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE header' }
             $machine = '{0:x4}' -f $reader.ReadUInt16()
-            if ($machine -ne '${{ matrix.machine }}') { throw "Unexpected executable architecture: $machine" }
-            Write-Host "PASS PE architecture: $machine"
-          } finally {
-            $reader.Dispose()
+            if ($machine -ne '${{ matrix.machine }}') { throw "Unexpected PE architecture: $machine" }
+          } finally { $reader.Dispose() }
+      - name: Install Inno Setup compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco upgrade innosetup --version=6.3.3 --yes --no-progress --allow-downgrade
+          if ($LASTEXITCODE -ne 0) { throw "Chocolatey failed: $LASTEXITCODE" }
+          $compiler = Join-Path 'C:\Program Files (x86)\Inno Setup 6' 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'ISCC.exe not found.' }
+          "ISCC_PATH=$compiler" >> $env:GITHUB_ENV
+      - name: Download signed Microsoft WebView2 bootstrapper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP 'WebView2Setup.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $file
+          $signature = Get-AuthenticodeSignature -LiteralPath $file
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+            throw 'WebView2 bootstrapper signature verification failed.'
           }
-      - name: Upload Windows build
+          "WEBVIEW_BOOTSTRAPPER=$file" >> $env:GITHUB_ENV
+      - name: Build installer
+        shell: pwsh
+        run: |
+          ./installer/Build-Installer.ps1 -Runtime '${{ matrix.rid }}' -PublishDir (Join-Path $env:RUNNER_TEMP 'publish-${{ matrix.rid }}') -OutputDir (Join-Path $env:RUNNER_TEMP 'installers') -Bootstrapper $env:WEBVIEW_BOOTSTRAPPER -ISCC $env:ISCC_PATH
+      - name: Upload installer
         uses: actions/upload-artifact@v6
         with:
-          name: MS-SFTP-${{ matrix.rid }}
-          path: ${{ runner.temp }}/publish-${{ matrix.rid }}/
+          name: installer-${{ matrix.rid }}
+          path: ${{ runner.temp }}/installers/*.exe
           if-no-files-found: error
-          retention-days: 30
-          overwrite: true
+          retention-days: 14
+
+  release:
+    name: Create tag and GitHub Release
+    needs: [publish]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ms-sftp-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish version if not already released
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = & ./installer/Get-ReleaseVersion.ps1
+          $tag = "v$version"
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the release commit.' }
+          if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF -ne "refs/tags/$tag") {
+            throw "Tag must match the project version: $tag"
+          }
+          $assets = @()
+          foreach ($rid in @('win-x64','win-x86','win-arm64')) {
+            $file = Join-Path 'release-assets' "MS-SFTP-v$version-$rid-Setup.exe"
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+              throw "Missing installer: $file"
+            }
+            $assets += $file
+          }
+          $existingTag = @(git tag --list $tag)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect tags.' }
+          if ($existingTag.Count -gt 0) {
+            $releaseJson = gh release view $tag --json isDraft,tagName 2>$null
+            $viewCode = $LASTEXITCODE
+            if ($viewCode -eq 0) {
+              $existing = $releaseJson | ConvertFrom-Json
+              if ($existing.isDraft) { throw "A draft release already exists for $tag. Resolve it manually." }
+              Write-Host "Release $tag already exists; skipping."
+              exit 0
+            }
+            $tagCommit = git rev-parse "refs/tags/$tag^{commit}"
+            if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $commit) {
+              throw "Existing tag $tag points to another commit. Bump the project version."
+            }
+          }
+          $lines = foreach ($file in $assets) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+            "$hash  $([System.IO.Path]::GetFileName($file))"
+          }
+          $checksums = Join-Path 'release-assets' 'SHA256SUMS.txt'
+          $lines | Set-Content -LiteralPath $checksums -Encoding ascii
+          $arguments = @('release','create',$tag) + $assets + @($checksums,'--title',"MS SFTP $version",'--generate-notes')
+          if ($existingTag.Count -gt 0) { $arguments += '--verify-tag' }
+          else { $arguments += @('--target',$commit) }
+          & gh @arguments
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release creation failed: $LASTEXITCODE" }

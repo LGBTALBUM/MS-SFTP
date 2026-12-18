@@ -11,6 +11,40 @@ for(const [locale,strings] of Object.entries(catalog)){
   for(const key of keys){assert.equal(typeof strings[key],'string');assert.ok(strings[key].length);assert.deepEqual(placeholders(strings[key]),placeholders(catalog['zh-TW'][key]),`${locale}: ${key}`);}
 }
 console.log(`PASS catalogue: ${keys.length} keys × 4 locales`);
+const html=fs.readFileSync(path.join(base,'index.html'),'utf8');
+const actions=['cut','copy','paste','rename','delete','mkdir'];
+for(const action of actions){
+ const matches=[...html.matchAll(new RegExp('<button[^>]*data-manage="'+action+'"[^>]*>[\\s\\S]*?</button>','g'))];
+ assert.equal(matches.length,2,action+' toolbar count');
+ for(const [button] of matches){
+  assert.match(button,/aria-label="[^"]+"/);assert.match(button,/title="[^"]+"/);
+  assert.match(button,/<svg aria-hidden="true"/);
+ }
+}
+console.log('PASS accessible file toolbar icons');
+const remoteToolbar=html.slice(html.indexOf('data-window="remote"'),html.indexOf('data-window="transfer"')).split('<div class="manage-editor">')[0];
+for(const id of ['remoteUpload','download']){
+ const matches=[...remoteToolbar.matchAll(new RegExp('<button[^>]*id="'+id+'"[^>]*>[\\s\\S]*?</button>','g'))];
+ assert.equal(matches.length,1,id+' remote toolbar');
+ assert.match(matches[0][0],/aria-label="[^"]+"/);
+ assert.match(matches[0][0],/<svg aria-hidden="true"/);
+}
+assert.ok(src.includes("send('pickUpload')"));
+assert.ok(src.includes("send('saveDownload'"));
+console.log('PASS remote transfer dialog toolbar');
+
+assert.equal((html.match(/data-window="advanced"/g)||[]).length,1);
+const advancedHtml=html.slice(html.indexOf('data-window="advanced"'),html.indexOf('data-window="local"'));
+for(const id of ['secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser','proxyPassword','up','down','chunk','verify','adaptive','serverHash','resume','pack','advancedApply','advancedReset']){
+ assert.equal((html.match(new RegExp('id="'+id+'"','g'))||[]).length,1,id);
+ assert.ok(advancedHtml.includes('id="'+id+'"'),id+' in Advanced');
+}
+assert.match(html,/data-open="advanced"/);
+const header=html.slice(html.indexOf('<header class="app-header">'),html.indexOf('</header>'));
+assert.ok(header.includes('class="window-launchers"'));
+assert.deepEqual([...header.matchAll(/data-open="([^"]+)"/g)].map(m=>m[1]),['local','remote','transfer','logs','advanced']);
+console.log('PASS advanced settings placement and header launcher order');
+
 // Execute the actual pure functions from app.js in isolation (not a browser/WebView test).
 const extract=(start,end)=>src.slice(src.indexOf(start),src.indexOf(end));
 const ctx=vm.createContext({Intl,Date,assert,strings:catalog['zh-TW'],collator:new Intl.Collator('zh-TW',{numeric:true,sensitivity:'base'})});
@@ -38,3 +72,14 @@ for(let i=0;i<2000;i++){
 }
 `,ctx);
 console.log('PASS 2,000 generated frontend cases');
+
+vm.runInContext(`
+let state={connected:true,protocol:'sftp'};
+assert.equal(transferable({name:'folder',directory:true,regular:false}),true);
+assert.equal(transferable({name:'..',directory:true,regular:true}),false);
+assert.equal(transferable({name:'file',directory:false,regular:true}),true);
+assert.equal(transferable({name:'link',directory:false,regular:false}),false);
+for(const protocol of ['smb','ftp','ftps','http','https']){state.protocol=protocol;assert.equal(transferable({name:'folder',directory:true}),true);}
+state.protocol='sftp';state.connected=false;assert.equal(transferable({name:'folder',directory:true}),false);
+`,ctx);
+console.log('PASS folder selection policy');

@@ -1,6 +1,5 @@
 <Project>
   <PropertyGroup>
-    <!-- SHA-256 Git repository compatibility -->
     <SuppressImplicitGitSourceLink>true</SuppressImplicitGitSourceLink>
     <EnableSourceLink>false</EnableSourceLink>
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>

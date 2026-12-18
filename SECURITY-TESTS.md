@@ -1,3 +1,46 @@
+# 1.4.0.2 audit follow-up
+
+| Audit | Implementation / remaining limitation |
+|---|---|
+| MS-014 | MOTW on each extracted file, with warnings on unsupported filesystem; Windows regression added. |
+| MS-015 | Copy the source Zone.Identifier (bounded to 64 KiB) before temp commit; fail closed on copy errors; other ADS are outside scope. |
+| MS-016 | Bound SFTP asynchronous enumeration, deadlines, path/name lengths and file pane model. FTP GetListing still materialises in FluentFTP; a malicious FTP peer can exceed the library allocation before our checks. |
+| MS-017 | Capture local identity at clipboard creation and before deletion confirmation, verify against opened handle before delete/rename; remote metadata checks cannot atomically pin objects. Destination ancestors and staging cleanup still have race windows. |
+| MS-018 | StartOperation alone cannot grant FileContents; cancel marks session expired and cancels pending I/O. Already delivered bytes cannot be revoked. |
+| MS-019 | Opt-in packing exec; ordinary multi-endpoint jobs require explicit SHA-256, no implicit exec. |
+| MS-020 | CopyExact validates size, cancellation and per-file cap; local Output enforces available space. No remote free-space quota. |
+| MS-021 | Bound archive output and extracted files; clean known created staging paths in reverse order; failed cleanup logged. Concurrent modification remains a risk. |
+| MS-022 | Recheck local ancestor and remote entry types in ordinary transfers; FTP/WebDAV metadata cannot prove absence of aliases. |
+| MS-023 | Confirm common trusted backend and existing fingerprint checks; hash cannot prove an untrusted server is honest. |
+| MS-024 | Explicit selected verification mode is respected on resume; verification required. No automatic exec if verify unchecked. |
+| MS-025 | Linux packed helper tests are a publish dependency. Actual packages.lock.json generation and locked restores require .NET SDK/NuGet; signing needs owner's signing credentials. Actions tags not pinned to verified commits. |
+
+Executed here: Node syntax, four locale catalogue, generated frontend tests and 9 Python helper tests. Windows C# build, NTFS ADS, native handle rename/delete and OLE tests require Windows CI. No claim of absence of vulnerabilities or zero-days.
+
+## 1.3.0 folder transfer — Windows integration checklist (pending)
+
+- Copy a nested tree containing empty directories and files in both SFTP directions. Compare paths and SHA-256 digests, including through the configured proxy.
+- Reject a destination with an existing root, a remote symlink (including to an ancestor), Windows junctions, case-only collisions, reserved names and over-limit depth/count. Test insufficient directory permissions.
+- Cancel scanning and cancel mid-transfer; verify no source deletion, no overwrite, no automatic rollback, and the job stops. Mixed folder/file selection must not expose a partial selection to Explorer. Test the in-app drag path separately from the toolbar buttons.
+- Test large directories and high-latency servers; the path checks use extra directory listings. A concurrent malicious change of path components is not eliminated by these checks.
+
+# v1.1.2 integrated shell and proxy verification (pending Windows)
+
+- [ ] x64/x86/ARM64 builds, 16 native test groups and frontend suite.
+- [ ] Five windows: drag caption, double-click maximise/restore, resize all edges/corners, minimise, Alt+F4, taskbar and Win+arrow; verify secondary monitor, negative coordinates, 100/150/200% DPI, taskbar work area and high contrast at startup. Confirm WebView focus and native OLE drag both directions.
+- [ ] Test SOCKS5 and HTTP proxy (with/without auth), SFTP host key rejection, all workers and retries, streaming export, server hash SSH command, FTP passive data ports and TLS, HTTP and HTTPS WebDAV. Stop proxy mid-transfer and confirm no direct fallback using packet capture/firewall. Verify direct mode and SMB rejection. Confirm saved proxy password is not returned to WebView and route changes require re-entry; check logs for secrets.
+- [ ] Actual desktop material is opaque; check seam, clipping, focus visuals and light/dark mode. Custom maximise button does not implement hover Snap Layout menu.
+
+# v1.1.1 native shell manual verification (pending)
+
+- [ ] On Windows 11 22H2+, open Connection, Local, Remote, Transfer and Session Log; check the small native corners, translucent caption and narrow surround. Verify no black strips or stale painted areas when moving/overlapping the windows.
+- [ ] Maximize/restore, minimize/restore, resize, Snap, keyboard system menu and hide/show each window; check content, footer and drag/drop remain accessible.
+- [ ] Check Windows transparency disabled, high contrast, RDP and Windows 10 fallback; switch theme and DPI, including multi-monitor moves. The OS may render a solid backdrop; contrast and usability must remain intact.
+- [ ] Verify the small-corner icon in title bar, Alt+Tab, taskbar, Explorer and the connection page; Explorer icon cache may need refresh.
+- [ ] Re-run all 15 native test groups and the frontend suite; smoke-test x64/x86/ARM64 published builds on matching Windows systems. Verify the title, startup log and embedded UI show 1.1.1.
+
+---
+
 # v1.0.0 release verification
 
 Re-run all 14 native test groups and the frontend suite on Windows. Verify the published x64 folder starts on a system with Evergreen WebView2 Runtime, displays 1.0.0 in its title and startup log, and retains existing settings. Run the dependency audit and optionally sign the published first-party binaries. The following historical checklists are retained as applicable regression cases; prior smoke tests do not mark all items as passed.
@@ -85,9 +128,14 @@ Record OS build, .NET SDK/runtime, WebView2 Runtime, protocol server/version, fi
 - [ ] Test filenames with U+202E, U+2066, U+200B and ordinary Japanese/Catalan/Chinese names; check warning, escaped display, real extension tooltip, correct underlying path and file hash. Confirm logs cannot reorder text via bidi characters. Legitimate format characters can trigger warnings. Test cross-window selection and native drag with these filenames.
 - [ ] On a Windows machine with a trusted signing certificate, run the optional signing helper and verify both first-party signatures. Alter a disposable copy and confirm external Authenticode verification fails. This does not implement runtime signature enforcement.
 
-## v0.10 streaming export regression (Windows, pending)
+## v1.4.4.6 download and export regression (Windows, pending)
 
-- Run the new `bounded streaming` C# fixture: parallel readers, cross-window byte equality, independent clone cursor, COM vtable Read and S_FALSE at EOF, cancellation and late-read rejection. It does not test actual Explorer marshaling across processes.
-- With a disposable SFTP file, verification off and StreamingDragExport true, drag a file larger than configured cache capacity to a volume with enough space. Check no new per-file drag-cache folder, independent TCP connections, destination SHA-256 using Get-FileHash, and retained remote source. Repeat on SMB. Check 0-byte and >4 GiB files, several selected files, cancel midway, sever connection, mutate source, and close/reopen client.
-- Enable SHA-256, repeat small-file export; disk staging and normal verification must be used. Test FTP/FTPS/WebDAV fallback, compatibility button, and StreamingDragExport=false. A cache-full fallback must fail cleanly. No automatic fallback after extraction begins.
-- Inspect final Explorer MOTW separately; a streaming source cannot guarantee destination ADS. Test destination disk full, synchronous target, target with no EndOperation, and concurrent Clone/Seek/Read. No source deletion and no false success claim. Monitor process memory separately from the bounded data window.
+- [ ] Download a disposable file with each protocol. Verify Zone.Identifier contains ZoneId=3. Exercise paths whose temporary ADS name exceeds 260 characters.
+- [ ] Attempt a download to a filesystem without named streams. Confirm no final file is published.
+- [ ] Test directional formatting characters in file names. Confirm download and export are rejected.
+- [ ] Prepare and drag multiple files to NTFS Explorer. Verify final ADS and content hashes. Test cancellation and cache capacity exhaustion.
+- [ ] Verify SMB signed/encrypted sessions, unknown status and unsigned sessions. Only confirmed protected sessions should connect.
+- [ ] Exercise cache cleanup with active readers, junctions and replaced entries in an isolated test directory.
+- [ ] Run packed transfers on Linux with umask 0022 and 0000. Check private work directory and archive permissions.
+
+The removed virtual-file streaming path is no longer available.

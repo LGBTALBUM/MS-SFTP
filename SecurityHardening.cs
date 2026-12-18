@@ -14,16 +14,58 @@ internal static class SecurityHardening
     // Mark the uniquely named temporary file before its final rename. The main data is unchanged.
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, EntryPoint="CreateFileW")]
     static extern SafeFileHandle OpenStream(string name,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
+    // Win32 APIs do not consistently inherit .NET's long-path handling.
+    internal static string ExtendedPath(string path)
+    {
+        string full=Path.GetFullPath(path);
+        if(full.StartsWith(@"\\.\",StringComparison.Ordinal)||full.StartsWith(@"\\?\",StringComparison.Ordinal))
+            throw new IOException("Device paths are not accepted");
+        return full.StartsWith(@"\\",StringComparison.Ordinal)?@"\\?\UNC\"+full[2..]:@"\\?\"+full;
+    }
+    internal static void CheckDownloadName(string name)
+    {
+        if(Suspicious(name))throw new IOException(I18n.F("檔名包含不可見或方向控制字元：{0}",Visible(name)));
+    }
     internal static void MarkDownload(string path,TransferState state)
     {
+        CheckDownloadName(Path.GetFileName(path));
+        FolderTransfer.CheckLocal(path,false);
         try {
-            using var handle=OpenStream(path+":Zone.Identifier",0x40000000,0,IntPtr.Zero,2,0x80,IntPtr.Zero);
+            using var handle=OpenStream(ExtendedPath(path)+":Zone.Identifier",0x40000000,0,IntPtr.Zero,2,0x00200080,IntPtr.Zero);
             if(handle.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
             using var stream=new FileStream(handle,FileAccess.Write);
             stream.Write(Encoding.ASCII.GetBytes("[ZoneTransfer]\r\nZoneId=3\r\n"));stream.Flush(true);
         } catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or Win32Exception or NotSupportedException or ArgumentException) {
-            state.Events.Enqueue(I18n.F("無法附加來源安全標記（MOTW）：{0}",ex.Message));
+            // Includes filesystems without named streams. Never publish an unmarked download.
+            throw new IOException("無法寫入來源安全標記（MOTW），已取消提交："+ex.Message,ex);
         }
+    }
+    internal static void RequireInternetZone(string path)
+    {
+        FolderTransfer.CheckLocal(path,false);
+        using var handle=OpenStream(ExtendedPath(path)+":Zone.Identifier",0x80000000,1,IntPtr.Zero,3,0x00200080,IntPtr.Zero);
+        if(handle.IsInvalid)throw new IOException("Missing source security mark",new Win32Exception(Marshal.GetLastWin32Error()));
+        using var stream=new FileStream(handle,FileAccess.Read);
+        if(stream.Length>4096)throw new IOException("Invalid source security mark");
+        using var reader=new StreamReader(stream,Encoding.ASCII);
+        if(!reader.ReadToEnd().Split('\n').Any(line=>line.Trim()=="ZoneId=3"))throw new IOException("Invalid source security mark");
+    }
+    // Preserve the original Internet-zone stream exactly, including any source URL.
+    // Refuse to publish a copy if the source stream cannot be read/written.
+    internal static void PreserveZone(string source,string destination,CancellationToken ct)
+    {
+        using var handle=OpenStream(ExtendedPath(source)+":Zone.Identifier",0x80000000,1,IntPtr.Zero,3,0x80,IntPtr.Zero);
+        if(handle.IsInvalid){
+            int error=Marshal.GetLastWin32Error();
+            if(error is 2 or 38) return; // no such named stream
+            throw new Win32Exception(error);
+        }
+        using var input=new FileStream(handle,FileAccess.Read);
+        if(input.Length>65536)throw new IOException("Zone.Identifier exceeds limit");
+        using var target=OpenStream(ExtendedPath(destination)+":Zone.Identifier",0x40000000,0,IntPtr.Zero,1,0x80,IntPtr.Zero);
+        if(target.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
+        using var output=new FileStream(target,FileAccess.Write);
+        FileOperationSecurity.CopyExact(input,output,input.Length,ct);output.Flush(true);
     }
     // Keep real filenames and paths unchanged. Escape invisible formatting/control characters in display/logs.
     internal static string Visible(string value)
