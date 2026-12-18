@@ -77,5 +77,3 @@ dotnet package list --vulnerable --include-transitive
 ## 目前限制
 
 尚未支援資料夾遞迴傳輸、跨次斷點續傳、SSH 私鑰登入、多站點同時連線與獨立流量統計。除 SFTP 外的協定不使用應用層單檔多 TCP 上下載。SMB 安全狀態屬診斷；MOTW 不保證由 Explorer 保留；不能保證所有伺服器或 OLE 接收端相容。安全回歸測試並非全面惡意伺服器／跨程序 COM fuzzing。
-
-本原始碼包未指定公開授權條款；若要公開散布，請由專案權利人另行決定授權及第三方相依套件告知事項。
