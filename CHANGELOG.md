@@ -1,3 +1,49 @@
+## 1.5.2.0 — Security and packed transfer corrections
+
+- Fix packed TAR upload lifetime and enforce the archive ceiling inside SFTP transfer.
+- Share local output reservations across concurrent jobs; keep download data handles through verification, MOTW and commit.
+- Report uncertain remote mutations and retain staging; add FTP listing deadline and framework lock verification in CI.
+- Add Windows regression fixtures. See [security notes](docs/SECURITY-1.5.2.md) for limits and outstanding validation.
+
+## 1.5.1.0 — Windows release preparation
+
+- Add release metadata consistency checks to Windows CI.
+- Document the Windows release acceptance and recovery checklist.
+- Retain the 1.5 transfer, cancellation and checkpoint behaviour.
+
+## 1.5.0.4 — Windows build verification
+
+- Check self-contained x64, x86 and ARM64 publishing on pushes and pull requests.
+- Share PE architecture validation between CI checks and installer publishing.
+- Keep release publishing gated on regression and architecture checks.
+
+## 1.5.0.3 — Recovery regression tests
+
+- Add a Windows child-process termination fixture for durable download checkpoints.
+- Verify corrupted checkpoint headers leave existing files unchanged.
+- Exercise chunk ownership and retries across 100 deterministic seeds.
+- Document manual interruption and recovery acceptance checks.
+
+## 1.5.0.2 — Cancellation and recovery
+
+- Classify failures and centralise bounded chunk retry decisions.
+- Preserve incomplete remote uploads and uncertain commit staging for inspection.
+- Avoid replaying final renames and whole uploads.
+- Validate small-file scheduler arguments and add recovery regression tests.
+
+## 1.5.0.1 — Transfer phases and events
+
+- Introduce typed transfer phases, ordered events and progress snapshots.
+- Route SFTP, other protocols and packed transfers through the shared state API.
+- Preserve existing phase labels, transfer counters and log presentation.
+- Add regression coverage for event ordering, duplicate phases and snapshots.
+
+## 1.5.0.0 — Windows transfer core organization
+
+- Separate SSH connection settings, transfer state, verification, retry policy and chunk scheduling into dedicated source files.
+- Keep existing transfer behavior, security checks, UI and settings format unchanged.
+- Update application version and documentation. Windows build and live integration testing remain required.
+
 ## 1.4.4.10 — Source layout and documentation
 
 - Move application C# source files into src/ and update the project and packed-helper test paths.

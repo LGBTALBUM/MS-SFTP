@@ -4,8 +4,8 @@ using System.Text.Json;
 
 namespace MsSftp;
 
-// A per-output guard. The program serialises file jobs; SFTP workers share one output.
-// This is not an OS disk quota or a reservation against other processes.
+// Process-wide conservative reservations, including all concurrent file jobs.
+// Not an OS quota. Reservations intentionally also count against other volumes.
 internal static class TransferBudget
 {
     internal sealed record Limits(long MinimumFreeBytes=2147483648L,long MaximumFileBytes=long.MaxValue,int MaximumDirectoryEntries=100000,long MaximumDragCacheBytes=53687091200L,int DragCacheTtlHours=24,int OleEndWaitSeconds=1800,int MaximumTransferHours=48,bool FtpPasvEx=false,string? DragCachePath=null,bool StreamingDragExport=false,int WebDavUploadLimitMiBps=0);
@@ -51,14 +51,54 @@ internal static class TransferBudget
             throw new IOException(I18n.T("無法確認目的磁碟空間。"),new Win32Exception(Marshal.GetLastWin32Error()));
         return (long)Math.Min(available,(ulong)long.MaxValue);
     }
+    static readonly object reservationGate=new();
+    static long reserved,cacheReserved;
+    internal static long ReservedBytes {get{lock(reservationGate)return reserved;}}
+    internal sealed class Reservation : IDisposable
+    {
+        readonly string path;readonly bool cache;long held;bool disposed;
+        internal Reservation(string path,long expected)
+        {
+            this.path=path;cache=IsDragCache(path);Grow(expected);
+        }
+        internal void Grow(long amount)
+        {
+            lock(reservationGate){
+                ObjectDisposedException.ThrowIf(disposed,this);
+                if(amount<0)throw new ArgumentOutOfRangeException(nameof(amount));
+                if(amount==0)return;
+                long free=Available(path);
+                if(amount>Math.Max(0,free-limits.MinimumFreeBytes)-reserved ||
+                    (cache&&amount>CacheRemaining()-cacheReserved))
+                    throw new IOException(I18n.T("檔案大小超過傳輸預算或目的磁碟可用空間。"));
+                reserved+=amount;held+=amount;if(cache)cacheReserved+=amount;
+            }
+        }
+        public void Dispose()
+        {
+            lock(reservationGate){
+                if(disposed)return;disposed=true;reserved-=held;if(cache)cacheReserved-=held;
+            }
+        }
+    }
+    internal static Reservation Reserve(string path,long expected)
+    {
+        lock(reservationGate){MaxForOutput(path,expected);return new Reservation(path,expected);}
+    }
+    internal static void CheckMaximum(long actual,long maximum)
+    {
+        if(actual<0||maximum<0||actual>maximum)throw new IOException(I18n.T("實際下載量超過傳輸預算。"));
+    }
     public static long MaxForOutput(string path,long expected)
     {
+        lock(reservationGate){
         long free=Available(path);
-        long cap=Math.Min(limits.MaximumFileBytes,Math.Max(0,free-limits.MinimumFreeBytes));
-        if(IsDragCache(path)){long remaining=CacheRemaining();if(remaining<=0)throw new IOException(I18n.T("拖曳暫存容量不足；請釋放空間或調整暫存設定。"));cap=Math.Min(cap,remaining);}
+        long cap=Math.Min(limits.MaximumFileBytes,Math.Max(0,Math.Max(0,free-limits.MinimumFreeBytes)-reserved));
+        if(IsDragCache(path)){long remaining=Math.Max(0,CacheRemaining()-cacheReserved);if(remaining<=0)throw new IOException(I18n.T("拖曳暫存容量不足；請釋放空間或調整暫存設定。"));cap=Math.Min(cap,remaining);}
         if(expected < -1 || expected>cap)throw new IOException(I18n.T("檔案大小超過傳輸預算或目的磁碟可用空間。"));
         if(free<limits.MinimumFreeBytes)throw new IOException(I18n.T("目的磁碟低於最低保留空間。"));
         return expected>=0?expected:cap;
+        }
     }
     internal static bool IsDragCache(string path)
     {
@@ -85,8 +125,10 @@ internal static class TransferBudget
     internal record CacheStatus(long Used,long Limit,long Free,long Available);
     public static CacheStatus GetCacheStatus()
     {
-        long used=CacheUsed();long free=Available(Path.Combine(DragCachePath,".capacity-probe"));
-        return new(used,limits.MaximumDragCacheBytes,free,Math.Min(Math.Max(0,limits.MaximumDragCacheBytes-used),Math.Max(0,free-limits.MinimumFreeBytes)));
+        lock(reservationGate){
+            long used=CacheUsed();long free=Available(Path.Combine(DragCachePath,".capacity-probe"));
+            return new(used,limits.MaximumDragCacheBytes,free,Math.Min(Math.Max(0,Math.Max(0,limits.MaximumDragCacheBytes-used)-cacheReserved),Math.Max(0,Math.Max(0,free-limits.MinimumFreeBytes)-reserved)));
+        }
     }
     // Snapshot, not an OS reservation. Unknown sizes remain guarded during transfer.
     public static void CheckExportSelection(IEnumerable<long> sizes,bool extraVerification)
@@ -131,19 +173,28 @@ internal static class TransferBudget
     // limit is enforced before bytes reach the filesystem, not after a progress event.
     internal sealed class Output : Stream
     {
-        readonly FileStream inner; readonly string path; readonly long cap,expected; long nextCheck; bool completed;
+        readonly FileStream inner; readonly string path; readonly long cap,expected; readonly Reservation reservation; long nextCheck,held; bool completed,disposed,detached;
         public Output(string path,long expected,long maximum=long.MaxValue)
         {
             this.path=path;this.expected=expected;cap=Math.Min(MaxForOutput(path,expected),maximum);
             if(maximum<0||expected>cap)throw new IOException(I18n.T("實際下載量超過傳輸預算。"));
-            inner=SafeMove.OpenResumeFile(path,true);
+            held=Math.Max(0,expected);reservation=Reserve(path,held);
+            try{inner=SafeMove.OpenResumeFile(path,true);}catch{reservation.Dispose();throw;}
         }
         void Check(int count)
         {
             if(count<0||Position>cap-count)throw new IOException(I18n.T("實際下載量超過傳輸預算。"));
-            if(Position+count>nextCheck){CheckFloor(path,count);nextCheck=Position+8*1048576L;}
+            long end=Position+count;
+            if(end>held){
+                // Unknown length: reserve growth in bounded steps before writing.
+                long growth=Math.Min(cap-held,Math.Max(end-held,8*1048576L));
+                try{reservation.Grow(growth);held+=growth;}
+                catch(IOException) when(growth>end-held){reservation.Grow(end-held);held=end;}
+            }
+            if(end>nextCheck){CheckFloor(path,count);nextCheck=Position+8*1048576L;}
         }
         public void Complete(){inner.Flush(true);ValidateLength(expected,Length);CheckFloor(path);completed=true;}
+        internal FileStream DetachCompleted(){if(!completed||disposed||detached)throw new InvalidOperationException("Output is not available");detached=true;return inner;}
         public override void Write(byte[] buffer,int offset,int count){Check(count);inner.Write(buffer,offset,count);}
         public override void Write(ReadOnlySpan<byte> buffer){Check(buffer.Length);inner.Write(buffer);}
         public override Task WriteAsync(byte[] buffer,int offset,int count,CancellationToken ct){Check(count);return inner.WriteAsync(buffer,offset,count,ct);}
@@ -157,7 +208,7 @@ internal static class TransferBudget
         public override void Flush()=>inner.Flush();
         public override Task FlushAsync(CancellationToken ct)=>inner.FlushAsync(ct);
         protected override void Dispose(bool disposing){
-            if(disposing){if(!completed){try{SafeMove.DeleteSource(inner,CancellationToken.None);}catch{inner.Dispose();}}else inner.Dispose();}
+            if(disposing&&!disposed){disposed=true;try{if(!completed){try{SafeMove.DeleteSource(inner,CancellationToken.None);}catch{inner.Dispose();}}else if(!detached)inner.Dispose();}finally{reservation.Dispose();}}
             base.Dispose(disposing);
         }
     }

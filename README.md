@@ -4,7 +4,7 @@
 
 MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸，以及 SMB、FTP／FTPS 和 WebDAV。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
 
-目前原始碼版本為 **1.4.4.10**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/LGBTALBUM/MS-SFTP/releases)。
+目前原始碼版本為 **1.5.2.0**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/LGBTALBUM/MS-SFTP/releases)。
 
 ## 功能
 
@@ -82,6 +82,8 @@ MS-SFTP.csproj               主專案
 `src/` 內的程式由主專案明確納入編譯。WebView2 資源編入 Assembly，測試專案參照根目錄的主專案。
 
 ## 測試與發行
+
+Windows 驗收見 [發行清單](docs/RELEASE-CHECKLIST-1.5.1.md) 與 [1.5.2 安全修補](docs/SECURITY-1.5.2.md)。版本一致性可執行 `./scripts/Test-ReleaseMetadata.ps1`。
 
 ```powershell
 ./tests/Run-SecurityTests.ps1

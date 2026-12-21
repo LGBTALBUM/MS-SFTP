@@ -51,9 +51,18 @@ internal sealed partial class MainForm
                     if(x.Modified is not {} time || a.LastWriteTimeUtc!=time.UtcDateTime || (!x.Directory&&a.Size!=x.Size))
                         throw new IOException("Remote source metadata changed; select again");
                 }
+                void MutateRemote(string source,string destination,Action operation)
+                {
+                    var boundary=new CommitBoundary();boundary.Begin(ct);
+                    try{operation();boundary.Confirm();}
+                    catch(Exception ex){
+                        Log(I18n.F("提交結果不明，請先檢查目的與暫存檔。目的：{0}；暫存：{1}",destination,source),"warn");
+                        throw new IOException("Remote operation outcome uncertain; refresh before retrying.",ex);
+                    }
+                }
                 Check(parent,true);
                 using var parentHandle=local?SafeMove.OpenManagement(parent,true,false):null;
-                if(op=="mkdir"){var p=Join(name);Absent(p);if(local)FolderTransfer.MakeLocalDirectory(p);else c!.CreateDirectory(p);return;}
+                if(op=="mkdir"){var p=Join(name);Absent(p);if(local)FolderTransfer.MakeLocalDirectory(p);else MutateRemote(p,p,()=>c!.CreateDirectory(p));return;}
                 foreach(var x in selected){Check(x.Path,x.Directory);if(op!="delete")Absent(Join(op=="rename"?name:x.Name));}
                 foreach(var x in selected){
                     ct.ThrowIfCancellationRequested();
@@ -66,9 +75,9 @@ internal sealed partial class MainForm
                         continue;
                     }
                     if(!local)VerifyRemote(x);
-                    if(op=="delete"){if(x.Directory)c!.DeleteDirectory(x.Path);else c!.DeleteFile(x.Path);continue;}
+                    if(op=="delete"){MutateRemote(x.Path,x.Path,()=>{if(x.Directory)c!.DeleteDirectory(x.Path);else c!.DeleteFile(x.Path);});continue;}
                     var destination=Join(op=="rename"?name:x.Name);Absent(destination);
-                    if(destructive){c!.RenameFile(x.Path,destination);continue;}
+                    if(destructive){VerifyRemote(x);MutateRemote(x.Path,destination,()=>c!.RenameFile(x.Path,destination));continue;}
                     string tmp=Join(".ms-sftp-copy-"+Guid.NewGuid().ToString("N"));bool created=false;
                     try{
                         if(local){
@@ -80,10 +89,11 @@ internal sealed partial class MainForm
                             using var h=SafeMove.OpenManagement(tmp,false,true);ct.ThrowIfCancellationRequested();Absent(destination);SafeMove.RenameManagement(h,destination);created=false;
                         }else{
                             TransferBudget.CheckStreamingSelection([x.Size]);
-                            using(var input=c!.OpenRead(x.Path))using(var output=c.Open(tmp,FileMode.CreateNew,FileAccess.Write)){created=true;FileOperationSecurity.CopyExact(input,output,x.Size,ct);}
-                            VerifyRemote(x);ct.ThrowIfCancellationRequested();Absent(destination);c!.RenameFile(tmp,destination);created=false;
+                            created=true; // CREATE_NEW may have been applied even when its response is lost
+                            using(var input=c!.OpenRead(x.Path))using(var output=c.Open(tmp,FileMode.CreateNew,FileAccess.Write)){FileOperationSecurity.CopyExact(input,output,x.Size,ct);}
+                            VerifyRemote(x);ct.ThrowIfCancellationRequested();Absent(destination);MutateRemote(tmp,destination,()=>c!.RenameFile(tmp,destination));created=false;
                         }
-                    }finally{if(created)try{if(local){using var h=SafeMove.OpenManagement(tmp,false,true);SafeMove.DeleteManagement(h);}else c!.DeleteFile(tmp);}catch{Log("Copy temporary file retained: "+tmp,"warn");}}
+                    }finally{if(created)try{if(local){using var h=SafeMove.OpenManagement(tmp,false,true);SafeMove.DeleteManagement(h);}else Log("Copy temporary file retained: "+tmp,"warn");}catch{Log("Copy temporary file retained: "+tmp,"warn");}}
                 }
             });
             if(op=="paste"&&clipboard?.Cut==true){if(local)localClipboard=null;else remoteClipboard=null;}

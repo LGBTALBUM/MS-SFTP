@@ -5,6 +5,9 @@ internal static class SmallFileScheduler
 {
     internal static async Task RunAsync(int count,int concurrency,CancellationToken cancellation,Func<int,int,CancellationToken,Task> run)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(concurrency);
+        cancellation.ThrowIfCancellationRequested();
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         int next=-1;
         var tasks=Enumerable.Range(0,Math.Min(count,concurrency)).Select(slot=>Task.Run(async ()=>{

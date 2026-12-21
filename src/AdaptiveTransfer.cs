@@ -38,35 +38,3 @@ internal sealed class AdaptivePolicy(int maximum, bool enabled)
         Limit = Math.Min(max, Limit + 2);
     }
 }
-
-internal static class TransferRecovery
-{
-    internal const int Attempts = 5;
-    // Local disk, permissions, changed source and host key failures are fatal.
-    internal static bool Transient(Exception e) => e is SshConnectionException or SshOperationTimeoutException or SocketException or TimeoutException;
-    internal static int Delay(int attempt) => Math.Min(8000, 500 * (1 << Math.Clamp(attempt - 1, 0, 4))) + Random.Shared.Next(0, 251);
-    internal static string RetryMessage(int id, long chunk, int attempt, Exception e) =>
-        I18n.F("TCP #{0:00} · 區塊 {1} · 重試 {2}/{3}：{4}", id, chunk, attempt, Attempts-1, e.Message);
-    internal static void ReportLimit(TransferState state, int old, int next)
-    {
-        if(old!=next)state.Events.Enqueue(I18n.F("自適應連線：{0} → {1}",old,next));
-    }
-}
-
-// Lazy indices + bounded retry queue: each chunk is owned by exactly one worker.
-// No allocation proportional to the size of the file.
-internal sealed class ChunkWork(long count,IReadOnlySet<long>? prior=null)
-{
-    readonly Queue<(long Index,int Attempt)> retries = new();
-    long next, completed=prior?.Count??0;
-    internal bool Done => completed == count;
-    internal bool TryTake(out (long Index,int Attempt) item)
-    {
-        if(retries.TryDequeue(out item))return true;
-        while(next<count&&prior?.Contains(next)==true)next++;
-        if(next<count){item=(next++,1);return true;}
-        item=default;return false;
-    }
-    internal void Complete()=>completed++;
-    internal void Retry((long Index,int Attempt) item)=>retries.Enqueue((item.Index,item.Attempt+1));
-}

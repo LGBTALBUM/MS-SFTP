@@ -40,6 +40,22 @@ internal static class SecurityHardening
             throw new IOException("無法寫入來源安全標記（MOTW），已取消提交："+ex.Message,ex);
         }
     }
+    // Keep both the verified default stream and the marked ADS pinned until
+    // handle-based rename. ADS sharing is per stream; allow the owner's DELETE access.
+    internal static FileStream MarkPinnedDownload(string path,FileStream data)
+    {
+        CheckDownloadName(Path.GetFileName(path));
+        var identity=SafeMove.Identify(data.SafeFileHandle);
+        var handle=OpenStream(ExtendedPath(path)+":Zone.Identifier",0x40000000,4,IntPtr.Zero,2,0x00200080,IntPtr.Zero);
+        if(handle.IsInvalid){int error=Marshal.GetLastWin32Error();handle.Dispose();throw new IOException("Cannot mark pinned download",new Win32Exception(error));}
+        try{
+            var marked=SafeMove.Identify(handle);
+            if(identity.Volume!=marked.Volume||identity.Index!=marked.Index)throw new IOException("Download security stream identity changed");
+            var stream=new FileStream(handle,FileAccess.Write);
+            try{stream.Write(Encoding.ASCII.GetBytes("[ZoneTransfer]\r\nZoneId=3\r\n"));stream.Flush(true);return stream;}
+            catch{stream.Dispose();throw;}
+        }catch{handle.Dispose();throw;}
+    }
     internal static void RequireInternetZone(string path)
     {
         FolderTransfer.CheckLocal(path,false);

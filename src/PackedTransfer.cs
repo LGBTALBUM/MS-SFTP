@@ -10,6 +10,7 @@ namespace MsSftp;
 internal static class PackedTransfer
 {
     const long MaxBytes=512L*1024*1024;
+    internal const long MaxArchiveBytes=MaxBytes+64L*1024*1024;
     internal static bool Eligible(IReadOnlyList<FolderTransfer.Item> plan)
     {
         if(plan.Count<129||plan.Count>10001||!plan[0].Directory)return false;
@@ -48,42 +49,52 @@ internal static class PackedTransfer
         catch when(!ct.IsCancellationRequested){return false;}
     }
     internal record ManifestItem(string Name,long Size,string? Hash);
+    internal static void CreateUploadArchive(IReadOnlyList<FolderTransfer.Item> plan,string archive,CancellationToken ct)
+    {
+        var root=plan[0];
+        var manifest=new List<ManifestItem>();long total=0;
+        using var output=new TransferBudget.Output(archive,-1,MaxArchiveBytes);
+        using(var tar=new TarWriter(output,TarEntryFormat.Pax,leaveOpen:true)){
+            foreach(var item in plan.Skip(1)){
+                ct.ThrowIfCancellationRequested();FolderTransfer.CheckLocal(item.Local,item.Directory);
+                string name=Path.GetRelativePath(root.Local,item.Local).Replace('\\','/');
+                if(item.Directory){tar.WriteEntry(new PaxTarEntry(TarEntryType.Directory,"data/"+name));manifest.Add(new(name,-1,null));continue;}
+                using var file=new FileStream(item.Local,FileMode.Open,FileAccess.Read,FileShare.Read);
+                long size=file.Length;total+=size;if(size>1024*1024||total>MaxBytes)throw new IOException("Packed size limit");
+                string hash=Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();file.Position=0;
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile,"data/"+name){DataStream=file});manifest.Add(new(name,size,hash));
+            }
+            using var m=new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(manifest));tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile,"manifest.json"){DataStream=m});
+        }
+        output.Complete();
+    }
     internal static async Task Upload(ServerSettings settings,IReadOnlyList<FolderTransfer.Item> plan,long chunk,bool adaptive,TransferState state,CancellationToken ct)
     {
         var root=plan[0];string parent=Path.GetDirectoryName(root.Local)!;
         string remoteParent=root.Remote[..Math.Max(1,root.Remote.LastIndexOf('/'))];
         string id=".ms-sftp-pack-"+Guid.NewGuid().ToString("N");
         string work=Path.Combine(parent,id),remoteWork=TransferEngine.JoinRemote(remoteParent,id),archive=Path.Combine(work,"payload.tar"),remoteArchive=TransferEngine.JoinRemote(remoteWork,"payload.tar");
-        bool localCreated=false,remoteCreated=false;
+        bool localCreated=false,remoteCreated=false,completed=false;
         try{
             FolderTransfer.MakeLocalDirectory(work);localCreated=true;
-            state.Phase="Packing files";
+            state.SetPhase(TransferPhase.Packing);
             TransferBudget.CheckFloor(archive);
-            var manifest=new List<ManifestItem>();long total=0;
-            using(var output=new TransferBudget.Output(archive,-1,MaxBytes+64L*1024*1024))
-            using(var tar=new TarWriter(output,TarEntryFormat.Pax,leaveOpen:false)){
-                foreach(var item in plan.Skip(1)){
-                    ct.ThrowIfCancellationRequested();FolderTransfer.CheckLocal(item.Local,item.Directory);
-                    string name=Path.GetRelativePath(root.Local,item.Local).Replace('\\','/');
-                    if(item.Directory){tar.WriteEntry(new PaxTarEntry(TarEntryType.Directory,"data/"+name));manifest.Add(new(name,-1,null));continue;}
-                    using var file=new FileStream(item.Local,FileMode.Open,FileAccess.Read,FileShare.Read);
-                    long size=file.Length;total+=size;if(size>1024*1024||total>MaxBytes)throw new IOException("Packed size limit");
-                    string hash=Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();file.Position=0;
-                    tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile,"data/"+name){DataStream=file});manifest.Add(new(name,size,hash));
-                }
-                using var m=new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(manifest));tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile,"manifest.json"){DataStream=m});
-            }
+            CreateUploadArchive(plan,archive,ct);
             TransferBudget.CheckFloor(archive);string digest;using(var f=File.OpenRead(archive))digest=Convert.ToHexString(SHA256.HashData(f)).ToLowerInvariant();
+            remoteCreated=true; // mkdir may have succeeded even if the response is lost
             if(Exec(settings,"import os,sys,base64; os.umask(0o077); os.mkdir(os.fsdecode(base64.b64decode(sys.argv[1])),0o700); print('PRIVATE')",[remoteWork],ct)!="PRIVATE")throw new IOException("Cannot secure remote staging directory");
-            remoteCreated=true;
             // The helper checks the complete archive hash before extraction, independently of UI SHA settings.
-            await TransferEngine.RunAsync(settings,archive,remoteArchive,true,chunk,false,state,ct,adaptive:adaptive,archiveVerifiedByHelper:true);
-            state.Phase="Unpacking and verifying files";
+            await TransferEngine.RunAsync(settings,archive,remoteArchive,true,chunk,false,state,ct,adaptive:adaptive,archiveVerifiedByHelper:true,maximumBytes:MaxArchiveBytes);
+            state.SetPhase(TransferPhase.Unpacking);
             if(Exec(settings,Helper,[remoteWork,root.Remote,digest],ct)!="MSPACK1 OK")throw new IOException(I18n.T("封裝傳輸失敗；來源保留，暫存可能仍存在。"));
-            state.Phase="Completed";
+            completed=true;state.SetPhase(TransferPhase.Completed);
         }finally{
-            if(localCreated){try{if(File.Exists(archive))SafeMove.DeleteLocalObject(archive,false);SafeMove.DeleteLocalObject(work,true);}catch{state.Events.Enqueue(I18n.T("暫存檔可能仍存在：")+work);}}
-            if(remoteCreated){try{using var c=settings.Connect();if(c.Exists(remoteArchive))c.DeleteFile(remoteArchive);c.DeleteDirectory(remoteWork);}catch{state.Events.Enqueue(I18n.T("暫存檔可能仍存在：")+remoteWork);}}
+            if(localCreated&&remoteCreated&&!completed)state.Report(I18n.T("暫存檔可能仍存在：")+work, TransferEventKind.Cleanup);
+            else if(localCreated){try{if(File.Exists(archive))SafeMove.DeleteLocalObject(archive,false);SafeMove.DeleteLocalObject(work,true);}catch{state.Report(I18n.T("暫存檔可能仍存在：")+work, TransferEventKind.Cleanup);}}
+            if(remoteCreated){
+                if(!completed)state.Report(I18n.T("暫存檔可能仍存在：")+remoteWork, TransferEventKind.Cleanup);
+                else try{using var c=settings.Connect();if(c.Exists(remoteArchive))c.DeleteFile(remoteArchive);c.DeleteDirectory(remoteWork);}catch{state.Report(I18n.T("暫存檔可能仍存在：")+remoteWork, TransferEventKind.Cleanup);}
+            }
         }
     }
     internal static bool EligibleDownload(IReadOnlyList<FolderTransfer.Item> plan)
@@ -96,29 +107,33 @@ internal static class PackedTransfer
         string id=".ms-sftp-pack-"+Guid.NewGuid().ToString("N");
         string work=Path.Combine(parent,id),remoteWork=TransferEngine.JoinRemote(root.Remote[..Math.Max(1,root.Remote.LastIndexOf('/'))],id);
         string archive=Path.Combine(work,"payload.tar"),remoteArchive=TransferEngine.JoinRemote(remoteWork,"payload.tar"),stage=Path.Combine(work,"tree");
-        bool localCreated=false,remoteCreated=false;
+        bool localCreated=false,remoteCreated=false,completed=false;
         try{
             FolderTransfer.CheckLocal(parent,true);FolderTransfer.MakeLocalDirectory(work);localCreated=true;
+            remoteCreated=true; // mkdir may have succeeded even if the response is lost
             if(Exec(settings,"import os,sys,base64; os.umask(0o077); os.mkdir(os.fsdecode(base64.b64decode(sys.argv[1])),0o700); print('PRIVATE')",[remoteWork],ct)!="PRIVATE")throw new IOException("Cannot secure remote staging directory");
-            remoteCreated=true;
-            state.Phase="Packing files";
+            state.SetPhase(TransferPhase.Packing);
             string digest=Exec(settings,DownloadHelper,[root.Remote,remoteWork],ct);
             if(digest.Length!=64||!digest.All(Uri.IsHexDigit))throw new IOException("Invalid archive digest");
-            using(var c=settings.Connect()){var a=c.GetAttributes(remoteArchive);if(!a.IsRegularFile||a.Size>MaxBytes+64L*1024*1024)throw new IOException("Packed archive limit");}
-            await TransferEngine.RunAsync(settings,archive,remoteArchive,false,chunk,false,state,ct,adaptive:adaptive,archiveVerifiedByHelper:true);
-            state.Phase="Unpacking and verifying files";
+            using(var c=settings.Connect()){var a=c.GetAttributes(remoteArchive);if(!a.IsRegularFile||a.Size<0||a.Size>MaxArchiveBytes)throw new IOException("Packed archive limit");}
+            await TransferEngine.RunAsync(settings,archive,remoteArchive,false,chunk,false,state,ct,adaptive:adaptive,archiveVerifiedByHelper:true,maximumBytes:MaxArchiveBytes);
+            state.SetPhase(TransferPhase.Unpacking);
             ExtractDownload(archive,stage,root.Local,plan,digest,ct,state);
-            state.Phase="Completed";
+            completed=true;state.SetPhase(TransferPhase.Completed);
         }finally{
-            if(localCreated){try{if(File.Exists(archive))SafeMove.DeleteLocalObject(archive,false);SafeMove.DeleteLocalObject(work,true);}catch{state.Events.Enqueue(I18n.T("暫存檔可能仍存在：")+work);}}
-            if(remoteCreated){try{using var c=settings.Connect();if(c.Exists(remoteArchive))c.DeleteFile(remoteArchive);c.DeleteDirectory(remoteWork);}catch{state.Events.Enqueue(I18n.T("暫存檔可能仍存在：")+remoteWork);}}
+            if(localCreated&&remoteCreated&&!completed)state.Report(I18n.T("暫存檔可能仍存在：")+work, TransferEventKind.Cleanup);
+            else if(localCreated){try{if(File.Exists(archive))SafeMove.DeleteLocalObject(archive,false);SafeMove.DeleteLocalObject(work,true);}catch{state.Report(I18n.T("暫存檔可能仍存在：")+work, TransferEventKind.Cleanup);}}
+            if(remoteCreated){
+                if(!completed)state.Report(I18n.T("暫存檔可能仍存在：")+remoteWork, TransferEventKind.Cleanup);
+                else try{using var c=settings.Connect();if(c.Exists(remoteArchive))c.DeleteFile(remoteArchive);c.DeleteDirectory(remoteWork);}catch{state.Report(I18n.T("暫存檔可能仍存在：")+remoteWork, TransferEventKind.Cleanup);}
+            }
         }
     }
     internal static void ExtractDownload(string archive,string stage,string destination,IReadOnlyList<FolderTransfer.Item> plan,string digest,CancellationToken ct,TransferState? state=null)
     {
         state??=new TransferState(1);
         using var input=new FileStream(archive,FileMode.Open,FileAccess.Read,FileShare.Read);
-        if(input.Length>MaxBytes+64L*1024*1024||!Convert.ToHexString(SHA256.HashData(input)).Equals(digest,StringComparison.OrdinalIgnoreCase))throw new IOException("Packed archive digest mismatch");
+        if(input.Length>MaxArchiveBytes||!Convert.ToHexString(SHA256.HashData(input)).Equals(digest,StringComparison.OrdinalIgnoreCase))throw new IOException("Packed archive digest mismatch");
         input.Position=0;
         var expected=plan.Skip(1).ToDictionary(x=>Path.GetRelativePath(destination,x.Local).Replace('\\','/'),StringComparer.Ordinal);
         var actual=new Dictionary<string,ManifestItem>(StringComparer.Ordinal);long total=0;
@@ -141,9 +156,11 @@ internal static class PackedTransfer
             TransferBudget.CheckFloor(target);
             if(item.Directory){if(entry.EntryType!=TarEntryType.Directory)throw new IOException("Invalid packed directory");FolderTransfer.MakeLocalDirectory(target);createdDirs.Add(target);actual.Add(name,new(name,-1,null));continue;}
             if(entry.EntryType!=TarEntryType.RegularFile||entry.Length<0||entry.Length>1048576||entry.Length!=item.Size||entry.DataStream==null||(total+=entry.Length)>MaxBytes)throw new IOException("Invalid packed file");
-            using(var output=new TransferBudget.Output(target,entry.Length)){createdFiles.Add(target);FileOperationSecurity.CopyExact(entry.DataStream,output,entry.Length,ct);output.Complete();}
-            SecurityHardening.MarkDownload(target,state);
-            using var check=File.OpenRead(target);actual.Add(name,new(name,entry.Length,Convert.ToHexString(SHA256.HashData(check)).ToLowerInvariant()));
+            using(var output=new TransferBudget.Output(target,entry.Length)){
+                createdFiles.Add(target);FileOperationSecurity.CopyExact(entry.DataStream,output,entry.Length,ct);output.Complete();
+                using var check=output.DetachCompleted();using var zone=SecurityHardening.MarkPinnedDownload(target,check);
+                check.Position=0;actual.Add(name,new(name,entry.Length,Convert.ToHexString(SHA256.HashData(check)).ToLowerInvariant()));
+            }
         }
         if(manifest==null||actual.Count!=expected.Count||manifest.Count!=actual.Count)throw new IOException("Incomplete packed tree");
         var seen=new HashSet<string>(StringComparer.Ordinal);
@@ -151,8 +168,8 @@ internal static class PackedTransfer
         ct.ThrowIfCancellationRequested();FolderTransfer.CheckLocal(Path.GetDirectoryName(destination)!,true);Directory.Move(stage,destination);committed=true;
         }finally{
             if(!committed){
-                foreach(var file in createdFiles.AsEnumerable().Reverse())try{if(File.Exists(file))SafeMove.DeleteLocalObject(file,false);}catch{state.Events.Enqueue("Packed staging file retained: "+file);}
-                foreach(var dir in createdDirs.AsEnumerable().Reverse())try{if(Directory.Exists(dir))SafeMove.DeleteLocalObject(dir,true);}catch{state.Events.Enqueue("Packed staging directory retained: "+dir);}
+                foreach(var file in createdFiles.AsEnumerable().Reverse())try{if(File.Exists(file))SafeMove.DeleteLocalObject(file,false);}catch{state.Report("Packed staging file retained: "+file);}
+                foreach(var dir in createdDirs.AsEnumerable().Reverse())try{if(Directory.Exists(dir))SafeMove.DeleteLocalObject(dir,true);}catch{state.Report("Packed staging directory retained: "+dir);}
             }
         }
     }

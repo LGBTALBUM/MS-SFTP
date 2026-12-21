@@ -51,7 +51,7 @@ internal sealed partial class MainForm : GlassForm
     public MainForm()
     {
         I18n.Load(dataDir);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.4.4.10";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.5.2.0";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -305,7 +305,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.4.4.10 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.5.2.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
                 return;
@@ -570,15 +570,15 @@ internal sealed partial class MainForm : GlassForm
                         if(job.Packed is {} packedPlan){if(up)await PackedTransfer.Upload(s!,packedPlan,(long)opt.Chunk*1048576,opt.Adaptive,st,deadline.Token);else await PackedTransfer.Download(s!,packedPlan,(long)opt.Chunk*1048576,opt.Adaptive,st,deadline.Token);return;}
                         if(job.FolderBatch){
                             if(s!=null)FolderTransfer.CheckAndCreate(s,new(job.Local,job.Remote,job.Directory),up,deadline.Token);else FolderTransfer.CheckAndCreate(other!,new(job.Local,job.Remote,job.Directory),up,deadline.Token);
-                            if(job.Directory){st.Phase="Completed";return;}
+                            if(job.Directory){st.SetPhase(TransferPhase.Completed);return;}
                         }
                         using FileStream? sourceLock=move?SafeMove.OpenSource(job.Local):null;
                         if(s!=null) await TransferEngine.RunAsync(s,job.Local,job.Remote,up,(long)opt.Chunk*1048576,opt.Verify,st,deadline.Token,sourceLock,opt.Adaptive,opt.ServerHash,opt.Down,resumeDownload:opt.Resume&&!up&&!export&&!job.FolderBatch);
                         else other!.Transfer(job.Local,job.Remote,up,opt.Verify,st,deadline.Token,opt.ServerHash);
                         if(move){
-                            st.Phase="Verified; checking source before deletion";
+                            st.SetPhase(TransferPhase.CheckingSource);
                             SafeMove.DeleteSource(sourceLock!,deadline.Token);
-                            st.Phase="Completed (source deleted)";
+                            st.SetPhase(TransferPhase.SourceDeleted);
                         }
                     });
                     Log((move?I18n.T("移動完成，已刪除來源："):I18n.T("完成："))+Path.GetFileName(job.Local),"ok");
@@ -587,7 +587,7 @@ internal sealed partial class MainForm : GlassForm
                 catch (OperationCanceledException) { throw; }
                 catch (HostKeyException) { throw; }
                 catch (Exception ex) when (cts.IsCancellationRequested) { throw new OperationCanceledException(I18n.T("傳輸已取消。"),ex,cts.Token); }
-                catch (Exception ex) { if(move)st.Phase="Move incomplete; see log"; Log((move?I18n.T("移動未完成（已提交的目的檔不會回滾）："):I18n.T("傳輸失敗："))+ex.Message,"error"); throw; }
+                catch (Exception ex) { if(move)st.SetPhase(TransferPhase.MoveIncomplete); Log((move?I18n.T("移動未完成（已提交的目的檔不會回滾）："):I18n.T("傳輸失敗："))+ex.Message,"error"); throw; }
                 finally { TickStats(); FinishTraffic(st); transfer=null; }
             }
             Log(I18n.T("佇列完成。"),"ok"); success=true;
@@ -656,6 +656,12 @@ internal sealed partial class MainForm : GlassForm
             foreach(var slot in slots)slot.Dispose();
         }
     }
+    void DrainTransferEvents(TransferState state)
+    {
+        // Phase changes are displayed by TickStats; keep other messages in the log.
+        while(state.TryReadEvent(out var item))
+            if(item != null && item.Kind != TransferEventKind.PhaseChanged) Log(item.Message,"warn");
+    }
     void TickBatchStats(TransferState[] states)
     {
         long now=Stopwatch.GetTimestamp();double elapsed=Math.Max(.001,(now-lastTick)/(double)Stopwatch.Frequency);lastTick=now;
@@ -668,7 +674,7 @@ internal sealed partial class MainForm : GlassForm
             flight+=Interlocked.Read(ref w.InFlight);
             verify+=Interlocked.Read(ref s.VerificationBytes);retries+=Interlocked.Read(ref s.RetryAttempts);retryBytes+=Interlocked.Read(ref s.RetryPayloadBytes);
             workers.Add(new{id=i+1,speed=rate,bytes=current,status=w.Status+" · "+SecurityHardening.Visible(Path.GetFileName(Volatile.Read(ref batchNames[i])??""))});
-            while(s.Events.TryDequeue(out var message))Log(message,"warn");
+            DrainTransferEvents(s);
         }
         double percent=total==0?0:Math.Clamp((done+(double)flight)/total*100,0,100);
         long upload=states[0].Upload?bytes:0,download=states[0].Upload?0:bytes;
@@ -685,7 +691,7 @@ internal sealed partial class MainForm : GlassForm
         if(batchStates is {} batch){TickBatchStats(batch);return;}
         if (transfer is not { } s) return;
         long now=Stopwatch.GetTimestamp(); double elapsed=Math.Max(.001,(now-lastTick)/(double)Stopwatch.Frequency); lastTick=now;
-        long done=Interlocked.Read(ref s.Completed),total=Interlocked.Read(ref s.Total),flight=0; double speed=0;
+        var snapshot=s.Snapshot(); long done=snapshot.Completed,total=snapshot.Total,flight=0; double speed=0;
         var workers=new List<object>();
         for(int i=0;i<s.Workers.Length;i++)
         {
@@ -693,10 +699,10 @@ internal sealed partial class MainForm : GlassForm
             string status=w.Status; workers.Add(new { id=w.Id,speed=rate,bytes,status });
             if(lastStates[i]!=status && !status.StartsWith("Chunk ") && status!="Waiting") Log($"{(settings!=null?"TCP":"Worker")} #{w.Id:00} · {I18n.Status(status)}"); lastStates[i]=status;
         }
-        while(s.Events.TryDequeue(out var message)) Log(message,"warn");
-        if(lastPhase!=s.Phase) { lastPhase=s.Phase; Log(I18n.Status(s.Phase)); }
-        double percent=total==0 ? (s.Phase.StartsWith("Completed")?100:0) : Math.Clamp((done+(double)flight)/total*100,0,100);
+        DrainTransferEvents(s);
+        if(lastPhase!=snapshot.Phase.Label) { lastPhase=snapshot.Phase.Label; Log(I18n.Status(snapshot.Phase.Label)); }
+        double percent=total==0 ? (snapshot.Phase.Phase is TransferPhase.Completed or TransferPhase.SourceDeleted ? 100 : 0) : Math.Clamp((done+(double)flight)/total*100,0,100);
         var traffic=TrafficSnapshot.From(s);
-        Send("stats",new { workers,speed,percent,total,done,phase=s.Phase, traffic=new { upload=traffic.Upload,download=traffic.Download,verification=traffic.Verification,retries=traffic.Retries,retryBytes=Interlocked.Read(ref s.RetryPayloadBytes),sessionUp=sessionUp+traffic.Upload,sessionDown=sessionDown+traffic.Download,sessionVerify=sessionVerify+traffic.Verification } });
+        Send("stats",new { workers,speed,percent,total,done,phase=snapshot.Phase.Label, traffic=new { upload=traffic.Upload,download=traffic.Download,verification=traffic.Verification,retries=traffic.Retries,retryBytes=snapshot.RetryPayloadBytes,sessionUp=sessionUp+traffic.Upload,sessionDown=sessionDown+traffic.Download,sessionVerify=sessionVerify+traffic.Verification } });
     }
 }

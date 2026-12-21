@@ -17,6 +17,10 @@ internal static class Program
     static int Main(string[] args)
     {
         if(!OperatingSystem.IsWindows())return 2;
+        if(args.Length==2 && args[0]=="--resume-crash-fixture"){
+            ResumeCrashChild(args[1]);
+            return 0;
+        }
         int seed=args.Length==0?9471:int.Parse(args[0]);
         root=Path.Combine(Path.GetTempPath(),"MS-SFTP-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         Console.WriteLine($"Seed={seed}; runtime={Environment.Version}; scratch={root}");
@@ -31,10 +35,16 @@ internal static class Program
             Test("SFTP private key authentication policy",PrivateKeys);
             Test("explicit proxy routing and credential isolation",ProxyRouting);
             Test("budget and unknown lengths",Budget);
+            Test("concurrent capacity leases and archive cap",Reservations);
             Test("cache active reader and release",Cache);
             Test("safe move handle and cancellation",Move);
             Test("traffic payload accounting",Traffic);
+            Test("transfer phases, events and snapshots",TransferEvents);
+            Test("retry classification and commit boundary",FailurePolicy);
             Test("persistent download checkpoint and chunk ownership",Resume);
+            Test("resume after terminated process",ResumeCrash);
+            Test("invalid resume header preserves files",ResumeInvalidHeader);
+            Test("chunk retries and resumed ownership",ChunkOwnership);
             Test("bounded recursive folder plan",Folders);
             Test("adaptive policy and retry ownership",Adaptive);
             Test("endpoint worker rotation",Endpoints);
@@ -42,6 +52,8 @@ internal static class Program
             Test("small file batching boundaries",SmallBatchTests);
             Test("small file shared queue and cancellation",SmallQueueTests);
             Test("packed extraction MOTW and cleanup",PackedExtraction);
+            Test("client TAR writer retains complete archive",PackedUploadArchive);
+            Test("pinned MOTW and no-overwrite handle commit",PinnedCommit);
             Test("server hash command and strict response parsing",HashCommands);
             Test("WebDAV loopback valid and hostile listings",DavListings);
             Test("WebDAV loopback bounded downloads",DavDownloads);
@@ -49,6 +61,50 @@ internal static class Program
             Test("WebDAV diagnostics and upload pacing",DavDiagnostics);
         } finally { try { Directory.Delete(root,true); } catch(Exception e){failed++;Console.WriteLine("FAIL scratch cleanup: "+e.Message);} }
         Console.WriteLine($"{passed} passed, {failed} failed");return failed==0?0:1;
+    }
+    static void FailurePolicy()
+    {
+        Check(TransferFailure.Classify(new TimeoutException())==TransferFailureKind.Timeout,"timeout");
+        Check(TransferFailure.Classify(new UnauthorizedAccessException())==TransferFailureKind.AccessDenied,"access");
+        Check(TransferFailure.Classify(new OperationCanceledException())==TransferFailureKind.Cancelled,"cancel");
+        Check(TransferFailure.Classify(new IOException())==TransferFailureKind.Io,"local I/O");
+        Check(!TransferRecovery.CanRetry(new IOException(),1,CancellationToken.None),"no arbitrary I/O retry");
+        Check(TransferRecovery.CanRetry(new TimeoutException(),1,CancellationToken.None),"retry timeout");
+        Check(!TransferRecovery.CanRetry(new TimeoutException(),TransferRecovery.Attempts,CancellationToken.None),"attempt limit");
+        using var cancelled=new CancellationTokenSource();cancelled.Cancel();
+        Check(!TransferRecovery.CanRetry(new TimeoutException(),1,cancelled.Token),"no retry after cancellation");
+        var boundary=new CommitBoundary();
+        Reject<OperationCanceledException>(()=>boundary.Begin(cancelled.Token));
+        Check(!boundary.Started&&!boundary.Uncertain,"cancel before commit");
+        boundary.Begin(CancellationToken.None);
+        Check(boundary.Uncertain,"unconfirmed commit");
+        Reject<InvalidOperationException>(()=>boundary.Begin(CancellationToken.None));
+        boundary.Confirm();Check(boundary.Confirmed&&!boundary.Uncertain,"confirmed commit");
+        Reject<InvalidOperationException>(()=>boundary.Confirm());
+        Reject<ArgumentOutOfRangeException>(()=>SmallFileScheduler.RunAsync(1,0,CancellationToken.None,(_,_,_)=>Task.CompletedTask).GetAwaiter().GetResult());
+    }
+    static void TransferEvents()
+    {
+        var state=new TransferState(2,true);
+        Check(state.Snapshot().Phase.Phase==TransferPhase.Preparing,"initial phase");
+        state.SetPhase(TransferPhase.Uploading);
+        state.SetPhase(TransferPhase.Uploading);
+        state.Report("retry",TransferEventKind.Retry);
+        Check(state.TryReadEvent(out var first)&&first!.Kind==TransferEventKind.PhaseChanged&&first.Sequence==1,"phase event");
+        Check(state.TryReadEvent(out var second)&&second!.Kind==TransferEventKind.Retry&&second.Sequence==2&&second.Phase.Phase==TransferPhase.Uploading,"message event");
+        Check(!state.TryReadEvent(out _),"duplicate phase suppressed");
+        Interlocked.Exchange(ref state.Total,100);
+        Interlocked.Exchange(ref state.Completed,40);
+        Interlocked.Exchange(ref state.Workers[0].InFlight,10);
+        Interlocked.Exchange(ref state.VerificationBytes,7);
+        var snapshot=state.Snapshot();
+        Check(snapshot.Total==100&&snapshot.Completed==40&&snapshot.InFlight==10&&snapshot.VerificationBytes==7,"snapshot counters");
+        Parallel.For(0,200,i=>state.Report(i.ToString()));
+        long last=2;int count=0;
+        while(state.TryReadEvent(out var item)){Check(item!=null&&item.Sequence==++last,"ordered events");count++;}
+        Check(count==200,"all events delivered");
+        state.SetPhase(TransferPhase.Incomplete,"test.part");
+        Check(state.Phase.Label.EndsWith("test.part",StringComparison.Ordinal),"detail preserved");
     }
     static void SmallQueueTests()
     {
@@ -95,7 +151,7 @@ internal static class Program
         File.WriteAllText(src,"content");File.WriteAllText(dst,"content");
         var state=new TransferState(1);
         SecurityHardening.MarkDownload(src,state);
-        Check(state.Events.IsEmpty,"NTFS fixture must support MOTW");
+        Check(!state.TryReadEvent(out _),"NTFS fixture must support MOTW");
         SecurityHardening.PreserveZone(src,dst,CancellationToken.None);
         SecurityHardening.RequireInternetZone(dst);
         SafeMove.Identity before;using(var h=SafeMove.OpenManagement(src,false,false))before=SafeMove.Identify(h);
@@ -109,6 +165,39 @@ internal static class Program
         using var cancelled=new CancellationTokenSource();cancelled.Cancel();
         Reject<OperationCanceledException>(()=>FileOperationSecurity.CopyExact(new MemoryStream([1]),new MemoryStream(),1,cancelled.Token));
         Reject<IOException>(()=>MainForm.CheckPaneBudget([new("long",new string('x',4097),false,0)]));
+    }
+    static void PackedUploadArchive()
+    {
+        string limitsFile=Path.Combine(root,"transfer-limits.json"),previous=File.ReadAllText(limitsFile);
+        string source=Path.Combine(root,"packed-upload"),archive=Path.Combine(root,"upload-fixture.tar");
+        Directory.CreateDirectory(source);string file=Path.Combine(source,"fixture.txt");File.WriteAllText(file,"fixture");
+        FolderTransfer.Item[] plan=[new(source,"/src",true),new(file,"/src/fixture.txt",false,7)];
+        try{
+            File.WriteAllText(limitsFile,previous.Replace("4096","65536"));TransferBudget.Load(root);
+            PackedTransfer.CreateUploadArchive(plan,archive,CancellationToken.None);
+            Check(File.Exists(archive),"completed TAR was deleted");
+            using var input=File.OpenRead(archive);using var tar=new System.Formats.Tar.TarReader(input);
+            var entry=tar.GetNextEntry();Check(entry?.Name=="data/fixture.txt"&&entry.Length==7,"payload missing");
+            using(var reader=new StreamReader(entry!.DataStream!,leaveOpen:true))Check(reader.ReadToEnd()=="fixture","payload bytes");
+            Check(tar.GetNextEntry()?.Name=="manifest.json","manifest missing");
+            Check(tar.GetNextEntry()==null,"unexpected trailing entry");
+            Check(TransferBudget.ReservedBytes==0,"archive reservation leaked");
+        }finally{File.WriteAllText(limitsFile,previous);TransferBudget.Load(root);}
+    }
+    static void PinnedCommit()
+    {
+        string temp=Path.Combine(root,"pinned.part"),final=Path.Combine(root,"pinned.txt");
+        using(var data=SafeMove.OpenResumeFile(temp,true)){
+            data.Write(Encoding.UTF8.GetBytes("fixture"));data.Flush(true);
+            using var zone=SecurityHardening.MarkPinnedDownload(temp,data);
+            File.WriteAllText(final,"occupied");
+            Reject<System.ComponentModel.Win32Exception>(()=>SafeMove.RenameManagement(data.SafeFileHandle,final));
+            Check(File.ReadAllText(final)=="occupied","overwrote destination");
+            File.Delete(final);
+            SafeMove.RenameManagement(data.SafeFileHandle,final);
+        }
+        Check(!File.Exists(temp)&&File.ReadAllText(final)=="fixture","wrong object committed");
+        SecurityHardening.RequireInternetZone(final);
     }
     static void PackedExtraction()
     {
@@ -133,7 +222,7 @@ internal static class Program
         PackedTransfer.ExtractDownload(archive,stage,dest,plan,Digest(),CancellationToken.None,state);
         Check(File.ReadAllText(Path.Combine(dest,"test.txt"))=="fixture","packed content");
         SecurityHardening.RequireInternetZone(Path.Combine(dest,"test.txt"));
-        Check(state.Events.IsEmpty,"packed MOTW warning");
+        Check(!state.TryReadEvent(out _),"packed MOTW warning");
     }
     static void Endpoints(){
         var s=new ServerSettings("v6.example.com",22,"user","password","pin",SecondaryHost:"v4.example.com",SecondaryPort:2222,SecondaryFingerprint:"secondary-pin");
@@ -166,6 +255,97 @@ internal static class Program
         using var stop=new CancellationTokenSource();stop.Cancel();
         Reject<OperationCanceledException>(()=>FolderTransfer.Plan([folder],local,"/",false,Children,stop.Token,4));
         Check(!Directory.Exists(local),"planning has no destination side effects");
+    }
+    static byte[] CrashKey()=>System.Security.Cryptography.SHA256.HashData("MS-SFTP crash fixture"u8);
+    static byte[] CrashPayload()=>Enumerable.Range(1,17).Select(i=>(byte)i).ToArray();
+
+    // This child is deliberately terminated by the parent after the durable
+    // checkpoint and an unrecorded partial write. No production server is used.
+    static void ResumeCrashChild(string directory)
+    {
+        TransferBudget.Load(directory);
+        using var resume=new DownloadResume(Path.Combine(directory,"crash-resume.bin"),CrashKey(),17,8);
+        byte[] bytes=CrashPayload();
+        RandomAccess.Write(resume.Data.SafeFileHandle,bytes.AsSpan(8,8),8);
+        resume.Record(1);
+        RandomAccess.Write(resume.Data.SafeFileHandle,bytes.AsSpan(0,3),0);
+        RandomAccess.FlushToDisk(resume.Data.SafeFileHandle);
+        Console.WriteLine("CHECKPOINT_READY");Console.Out.Flush();
+        Thread.Sleep(Timeout.Infinite);
+    }
+
+    static void ResumeCrash()
+    {
+        string executable=Environment.ProcessPath??throw new IOException("Process path unavailable");
+        var start=new System.Diagnostics.ProcessStartInfo(executable){
+            UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true
+        };
+        if(string.Equals(Path.GetFileNameWithoutExtension(executable),"dotnet",StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(Program).Assembly.Location);
+        start.ArgumentList.Add("--resume-crash-fixture");start.ArgumentList.Add(root);
+        using var child=System.Diagnostics.Process.Start(start)??throw new IOException("Could not start fixture");
+        try{
+            string? ready=child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            Check(ready=="CHECKPOINT_READY","child reached durable checkpoint");
+            child.Kill(entireProcessTree:true);
+            Check(child.WaitForExit(10000),"fixture terminated");
+        }finally{
+            if(!child.HasExited){child.Kill(entireProcessTree:true);child.WaitForExit(10000);}
+        }
+        string partial,journal;
+        byte[] expected=CrashPayload();
+        using(var resumed=new DownloadResume(Path.Combine(root,"crash-resume.bin"),CrashKey(),17,8)){
+            partial=resumed.Temp;journal=resumed.JournalPath;
+            Check(resumed.Existing&&resumed.Completed.SetEquals([1L]),"only checkpointed chunk recovered");
+            var work=new ChunkWork(3,resumed.Completed);
+            while(work.TryTake(out var item)){
+                int offset=checked((int)item.Index*8),length=Math.Min(8,17-offset);
+                RandomAccess.Write(resumed.Data.SafeFileHandle,expected.AsSpan(offset,length),offset);
+                resumed.Record(item.Index);work.Complete();
+            }
+            Check(work.Done,"all chunks completed");
+            byte[] actual=new byte[17];resumed.Data.Position=0;resumed.Data.ReadExactly(actual);
+            Check(System.Security.Cryptography.SHA256.HashData(actual).AsSpan().SequenceEqual(
+                System.Security.Cryptography.SHA256.HashData(expected)),"recovered payload hash");
+            resumed.Finish();
+        }
+        Check(!File.Exists(journal),"journal removed after finish");File.Delete(partial);
+        Check(!File.Exists(Path.Combine(root,"crash-resume.bin")),"fixture never publishes destination");
+    }
+
+    static void ResumeInvalidHeader()
+    {
+        string destination=Path.Combine(root,"invalid-header.bin"),partial,journal;
+        byte[] key=CrashKey();
+        using(var resume=new DownloadResume(destination,key,17,8)){
+            partial=resume.Temp;journal=resume.JournalPath;
+            RandomAccess.Write(resume.Data.SafeFileHandle,new byte[]{42},0);
+            resume.Record(0);
+        }
+        byte[] damaged=File.ReadAllBytes(journal);damaged[0]^=0xff;File.WriteAllBytes(journal,damaged);
+        byte[] originalData=File.ReadAllBytes(partial);
+        Reject<IOException>(()=>{using var invalid=new DownloadResume(destination,key,17,8);});
+        Check(File.ReadAllBytes(journal).AsSpan().SequenceEqual(damaged),"invalid journal unchanged");
+        Check(File.ReadAllBytes(partial).AsSpan().SequenceEqual(originalData),"partial unchanged");
+        Check(!File.Exists(destination),"invalid resume never published");
+        File.Delete(journal);File.Delete(partial);
+    }
+
+    static void ChunkOwnership()
+    {
+        for(int seed=0;seed<100;seed++){
+            var random=new Random(seed);int count=random.Next(0,128);
+            var prior=Enumerable.Range(0,count).Where(_=>random.Next(4)==0).Select(i=>(long)i).ToHashSet();
+            var work=new ChunkWork(count,prior);
+            var completed=new HashSet<long>(prior);
+            while(work.TryTake(out var item)){
+                Check(!completed.Contains(item.Index),"completed chunk dispatched again");
+                if(item.Attempt==1&&item.Index%3==0){work.Retry(item);continue;}
+                Check(item.Attempt is 1 or 2,"bounded retry");
+                Check(completed.Add(item.Index),"duplicate completion");work.Complete();
+            }
+            Check(work.Done&&completed.Count==count,"all missing chunks complete");
+        }
     }
     static void Resume()
     {
@@ -233,7 +413,7 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.4.4.10 已啟動").Contains("1.4.4.10"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.5.2.0 已啟動").Contains("1.5.2.0"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void Credentials()
@@ -270,6 +450,24 @@ internal static class Program
         string p=Path.Combine(root,"budget.bin");Reject<IOException>(()=>TransferBudget.MaxForOutput(p,4097));
         using(var output=new TransferBudget.Output(p,-1)){output.Write(new byte[4096]);Reject<IOException>(()=>output.WriteByte(1));output.Complete();}
         Check(new FileInfo(p).Length==4096,"overflow written");Reject<IOException>(()=>TransferBudget.BoundedList(Enumerable.Range(0,5)));Reject<IOException>(()=>TransferBudget.ValidateLength(2,1));
+    }
+    static void Reservations()
+    {
+        Directory.CreateDirectory(TransferBudget.DragCachePath);
+        string One(int n)=>Path.Combine(TransferBudget.DragCachePath,"reserved"+n);
+        using(var first=TransferBudget.Reserve(One(1),4096)){
+            using(var second=Task.Run(()=>TransferBudget.Reserve(One(2),4096)).GetAwaiter().GetResult()){
+                Check(TransferBudget.ReservedBytes==8192,"shared reservation accounting");
+                Reject<IOException>(()=>TransferBudget.Reserve(One(3),1));
+            }
+            Check(TransferBudget.ReservedBytes==4096,"release second");
+        }
+        Check(TransferBudget.ReservedBytes==0,"release first");
+        string cancelled=Path.Combine(root,"unfinished-output");
+        using(var output=new TransferBudget.Output(cancelled,16)){output.WriteByte(1);Check(TransferBudget.ReservedBytes==16,"output reservation");}
+        Check(!File.Exists(cancelled)&&TransferBudget.ReservedBytes==0,"cancelled output cleanup");
+        TransferBudget.CheckMaximum(PackedTransfer.MaxArchiveBytes,PackedTransfer.MaxArchiveBytes);
+        Reject<IOException>(()=>TransferBudget.CheckMaximum(PackedTransfer.MaxArchiveBytes+1,PackedTransfer.MaxArchiveBytes));
     }
     static void PrivateKeys()
     {

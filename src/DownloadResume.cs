@@ -12,6 +12,7 @@ internal sealed class DownloadResume : IDisposable
     const int Header=32;
     readonly FileStream journal;
     readonly FileStream data;
+    readonly TransferBudget.Reservation? reservation;
     readonly HashSet<long> completed=new();
     readonly long count;
     internal string Temp { get; }
@@ -39,8 +40,8 @@ internal sealed class DownloadResume : IDisposable
         Temp=stem+".part";JournalPath=stem+".journal";
         Existing=File.Exists(JournalPath);
         // No open-or-create: never truncate an existing unknown object.
-        if(!Existing)TransferBudget.MaxForOutput(Temp,size);
-        journal=SafeMove.OpenResumeFile(JournalPath,!Existing);
+        if(!Existing)reservation=TransferBudget.Reserve(Temp,size);
+        try{journal=SafeMove.OpenResumeFile(JournalPath,!Existing);}catch{reservation?.Dispose();throw;}
         FileStream? opened=null;
         try{
             if(Existing){
@@ -66,6 +67,7 @@ internal sealed class DownloadResume : IDisposable
                 if(opened!=null){try{SafeMove.DeleteSource(opened,CancellationToken.None);}catch{opened.Dispose();}}
                 try{SafeMove.DeleteSource(journal,CancellationToken.None);}catch{journal.Dispose();}
             }else{opened?.Dispose();journal.Dispose();}
+            reservation?.Dispose();
             throw;
         }
     }
@@ -83,5 +85,5 @@ internal sealed class DownloadResume : IDisposable
         journal.SetLength(Header);journal.Position=Header;journal.Flush(true);completed.Clear();
     }
     internal void Finish(){try{SafeMove.DeleteSource(journal,CancellationToken.None);}catch(System.ComponentModel.Win32Exception){journal.Dispose();}}
-    public void Dispose(){data.Dispose();journal.Dispose();}
+    public void Dispose(){try{data.Dispose();journal.Dispose();}finally{reservation?.Dispose();}}
 }

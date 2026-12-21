@@ -31,15 +31,55 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
+      - name: Release metadata
+        shell: pwsh
+        run: ./scripts/Test-ReleaseMetadata.ps1
+      - name: PE validation fixtures
+        shell: pwsh
+        run: ./scripts/Test-PeArchitecture.ps1
+      - name: Locked framework restore
+        run: dotnet restore MS-SFTP.csproj --locked-mode
       - name: Security tests
         shell: pwsh
         run: ./tests/Run-SecurityTests.ps1
       - name: Dependency audit
         run: dotnet package list --project MS-SFTP.csproj --vulnerable --include-transitive
+      - name: Verify framework lock unchanged
+        run: git diff --exit-code -- packages.lock.json
+
+  build-check:
+    name: Windows build check ${{ matrix.rid }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            arch: x64
+          - rid: win-x86
+            arch: x86
+          - rid: win-arm64
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish and verify architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'check-${{ matrix.rid }}'
+          dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$out"
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
+          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}'
 
   publish:
     name: Installer ${{ matrix.rid }}
-    needs: [windows, packed-linux]
+    needs: [windows, packed-linux, build-check]
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: windows-latest
     timeout-minutes: 45
@@ -49,13 +89,10 @@ jobs:
         include:
           - rid: win-x64
             arch: x64
-            machine: '8664'
           - rid: win-x86
             arch: x86
-            machine: '014c'
           - rid: win-arm64
             arch: arm64
-            machine: 'aa64'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -70,16 +107,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'publish-${{ matrix.rid }}'
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$out"
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
-          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead((Join-Path $out 'MS-SFTP.exe')))
-          try {
-            if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header' }
-            $reader.BaseStream.Position = 0x3c
-            $offset = $reader.ReadInt32()
-            $reader.BaseStream.Position = $offset
-            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE header' }
-            $machine = '{0:x4}' -f $reader.ReadUInt16()
-            if ($machine -ne '${{ matrix.machine }}') { throw "Unexpected PE architecture: $machine" }
-          } finally { $reader.Dispose() }
+          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}'
       - name: Install Inno Setup compiler
         shell: pwsh
         run: |
