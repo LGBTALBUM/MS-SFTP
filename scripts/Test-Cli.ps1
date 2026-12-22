@@ -1,5 +1,7 @@
 param([Parameter(Mandatory)][string]$Path)
 $ErrorActionPreference = 'Stop'
+# Negative CLI tests intentionally return a non-zero native exit code.
+$PSNativeCommandUseErrorActionPreference = $false
 $cli = (Resolve-Path -LiteralPath $Path).ProviderPath
 foreach ($command in @('', 'http', 'get', 'put', 'ls')) {
     $argsBase = @()
@@ -15,6 +17,10 @@ if ($LASTEXITCODE -ne 0 -or $version -ne (& "$PSScriptRoot/../installer/Get-Rele
 $errFile = [System.IO.Path]::GetTempFileName()
 try {
     $result = & $cli http --workers 0 2> $errFile
-    if ($LASTEXITCODE -ne 2 -or ($result | ConvertFrom-Json).ok) { throw 'Invalid arguments did not fail.' }
+    $invalidExit = $LASTEXITCODE
+    $invalidJson = $result | ConvertFrom-Json -ErrorAction Stop
+    if ($invalidExit -ne 2 -or $invalidJson.ok -ne $false) { throw 'Invalid arguments did not fail.' }
 } finally { Remove-Item -LiteralPath $errFile -Force }
 Write-Host 'PASS CLI help aliases, version, invalid argument exit and JSON'
+# All assertions passed. Do not leak the expected failure code to the CI shell.
+exit 0
