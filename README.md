@@ -1,5 +1,7 @@
 # MS SFTP
 
+![MS-SFTP — Multi-Stream SFTP](Assets/MS-SFTP-GH-Banner.png)
+
 **Multi-Stream File Transfer · Windows · .NET 10 · WebView2**
 
 MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸，以及 SMB、FTP／FTPS 和 WebDAV。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
