@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($TimestampUrl.Scheme -notin @('http','https')) { throw 'Invalid timestamp URL.' }
 $root = (Resolve-Path -LiteralPath $PublishDir).Path
-$files = @('MS-SFTP.exe','MS-SFTP.dll') | ForEach-Object { (Join-Path $root $_) }
+$files = @('MS-SFTP.exe','MS-SFTP.dll','cli/MS-SFTP-cli.exe','cli/MS-SFTP-cli.dll') | ForEach-Object { (Join-Path $root $_) }
 foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing first-party PE: $file" } }
 $tool = (Get-Command $SignTool -CommandType Application -ErrorAction Stop).Source
 foreach ($file in $files) {

@@ -74,3 +74,40 @@ against temporary PE header fixtures, including mismatched and invalid files.
 ### 1.5.2.0
 
 Windows fixtures: shared capacity reservation and release; archive hard cap; real client TAR writer lifetime; pinned MOTW and no-overwrite Handle commit. See [security notes](../docs/SECURITY-1.5.2.md).
+
+### 1.6.0.0
+
+Direct HTTP loopback fixtures: full GET, strong ETag Range, resumed chunk verification, malformed ranges, changed validators, HTML rejection, unsafe URLs, redirect, weak ETag fallback and SHA-256 mismatch. Windows runtime required.
+
+### 1.6.1.0
+
+Theme preference round trip, invalid-value rejection and high-contrast priority; bridge permission matrix includes the URL WebView. Node fixtures check explicit palettes and execute theme / URL handlers with a DOM substitute. Real Windows rendering and live theme switching require manual WebView2 validation.
+
+
+### 1.6.2.0
+
+- CLI：help aliases（全域與各命令）、嚴格參數檢查、Host Key pin、雙端點、cache/ADS 路徑排除、HTTP fixture 的內容/SHA-256/MOTW/HTML/不覆寫與 JSON exit code。
+- `scripts/Test-Cli.ps1 -Path <MS-SFTP-cli.exe>`：針對實際發行的 Windows console EXE 執行 help aliases、版本及無效參數的 JSON/退出碼檢查。
+- CI 驗證 GUI/CLI PE CPU 架構及子系統。ARM64 僅靜態 PE 確認，須另有 ARM64 Windows 實機測試。
+
+
+### 1.6.3.0
+
+- Frontend: single-file selection, keyboard routing, blocked editable-input shortcuts, repeated key and busy guards, literal text rendering, token URL restrictions and clearing.
+- Windows: quick look bytes/length/deadline cancellation; UTF BOM, binary rejection and visible format-control text; static PNG/JPEG/GIF/WebP samples, truncated/oversized/animated/mismatched files, pinned local reads, bounded WebDAV fixture. Bridge allowlist includes only ready/closePreview for the preview window.
+- Manually test actual WebView2 focus, rendering, scroll/copy, keyboard close, dark/system mode, and SFTP/SMB/FTP/FTPS/DAV network preview. See docs/QUICK-LOOK-1.6.3.md.
+
+
+### 1.6.4.0
+
+- Frontend: audio/video URL allowlist, metadata ready message, stale URL guard, decoder failure, oversized presentation guard and source clearing on replacement/close. Existing image/text and keyboard tests remain.
+- Windows C#: ten tiny real media fixtures (silent audio and black frame, generated using FFmpeg, embedded as fixture base64; FFmpeg is not a shipping runtime dependency), container signature rejection, no playlist extensions, media size caps, 200/206/416 and HEAD responses, suffix/open-ended/bounded range, overflow/multiple/header-injection rejection, read-only slice/seek, known-length growth/shrink checks, pinned local audio and hostile WebDAV size.
+- Bridge test: preview window only accepts ready, closePreview and mediaReady; mediaReady is gated by current token and visibility.
+- Manual Windows WebView2 x64/x86/ARM64: exercise codec support, real playback/seek/range handling, volume, Space/Esc, X on title bar and silent cleanup while switching windows; verify all remote protocols and unsupported codec UX.
+
+### 1.6.4.1
+
+- Frontend: busy-state selection and Ctrl/Shift selection, preserve surviving paths and valid anchor on same-directory refresh, clear on navigation; guards on drag and navigation remain.
+- Zoom size math, limits, reset, text font scaling, valid image/video token and video playback continuity, unsupported/error state clearing.
+- Four transfer modes: exclusive pressed state, table default, summary hides only worker details, rate bars follow the fastest current worker, shrink stale rows, retain data while switching.
+- Manual Windows: during sustained upload/download select and sort both lists; verify no changes to the current job. Switch all transfer display modes with active workers in dark/light mode at different sizes, then test media zoom and native control interaction.

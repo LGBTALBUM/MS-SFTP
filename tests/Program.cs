@@ -28,6 +28,9 @@ internal static class Program
             File.WriteAllText(Path.Combine(root,"transfer-limits.json"),"""{"MinimumFreeBytes":0,"MaximumFileBytes":4096,"MaximumDirectoryEntries":4,"MaximumDragCacheBytes":8192}""");
             TransferBudget.Load(root);
             Test("bridge permission matrix",Bridge);
+            Test("cancellation operation identity",CancellationIdentity);
+            Test("window snap layout and minimum sizes",WindowSnapping);
+            Test("theme preference and high contrast resolution",ThemePreferences);
             Test("filename and Unicode",Names);
             Test("long-path Internet zone and unsafe names",DownloadSecurity);
             Test("embedded resources and four locales",Resources);
@@ -56,6 +59,10 @@ internal static class Program
             Test("pinned MOTW and no-overwrite handle commit",PinnedCommit);
             Test("server hash command and strict response parsing",HashCommands);
             Test("WebDAV loopback valid and hostile listings",DavListings);
+            Test("HTTP direct URL, range, resume and hostile replies",HttpDirectTests);
+            Test("CLI help, strict flags, credentials and HTTP transfer",CliTests);
+            Test("Quick Look bounded text and static image formats",QuickLookTests);
+            Test("Quick Look media signatures, byte ranges and bounded reads",QuickLookMediaTests);
             Test("WebDAV loopback bounded downloads",DavDownloads);
             Test("WebDAV PUT and MOVE loopback",DavUpload);
             Test("WebDAV diagnostics and upload pacing",DavDiagnostics);
@@ -384,9 +391,83 @@ internal static class Program
         Check(!File.Exists(journal),"journal cleanup");File.Delete(partial);
         Check(!DownloadResume.Supported(1_000_001),"bounded journal");
     }
+    static void ThemePreferences()
+    {
+        string directory=Path.Combine(root,"theme-test");
+        Check(AppTheme.ReadPreference(directory)=="system","missing theme defaults to system");
+        foreach(string mode in new[]{"system","light","dark"}){
+            AppTheme.SavePreference(directory,mode);
+            Check(AppTheme.ReadPreference(directory)==mode,"theme round trip");
+        }
+        Check(AppTheme.Resolve("dark",false,false).Dark,"dark override");
+        Check(!AppTheme.Resolve("light",true,false).Dark,"light override");
+        Check(AppTheme.Resolve("system",true,false).Dark&&!AppTheme.Resolve("system",false,false).Dark,"system theme");
+        Check(AppTheme.Resolve("dark",true,true).HighContrast&&!AppTheme.Resolve("dark",true,true).Dark,"high contrast priority");
+        Reject<ArgumentException>(()=>AppTheme.SavePreference(directory,"invalid"));
+        Check(AppTheme.ReadPreference(directory)=="dark","invalid setting did not overwrite");
+        File.WriteAllText(Path.Combine(directory,"theme.txt"),"invalid");
+        Check(AppTheme.ReadPreference(directory)=="system","invalid stored value fallback");
+    }
+    static void CancellationIdentity()
+    {
+        var scope=new CancellationScope();
+        using var first=new CancellationTokenSource();using var second=new CancellationTokenSource();
+        scope.Set(first);string? old=scope.Id;Check(old!=null,"first id");
+        scope.Set(first);Check(scope.Id==old,"same source maintains id");
+        scope.Set(second);string? current=scope.Id;
+        Check(current!=null&&current!=old&&!scope.TryCancel(old)&&!second.IsCancellationRequested,"stale cancel cannot affect new operation");
+        Check(!scope.TryCancel(null)&&scope.TryCancel(current)&&second.IsCancellationRequested&&!scope.TryCancel(current),"cancel once");
+        scope.Set(null);Check(scope.Id==null&&!scope.TryCancel(current),"closed scope");
+    }
+    static void WindowSnapping()
+    {
+        var work=new System.Drawing.Rectangle(-1920,0,1920,1040);
+        var a=new SnapLeaf(1,new System.Drawing.Size(330,220));
+        var b=new SnapLeaf(2,new System.Drawing.Size(330,220));
+        var c=new SnapLeaf(3,new System.Drawing.Size(330,220));
+        var target=new System.Drawing.Rectangle(-1920,0,980,740);
+        var dragged=new System.Drawing.Rectangle(-932,25,1000,740);
+        var near=WindowSnapLayout.Near(dragged,target,18);
+        Check(near.HasValue&&near.Value.Side==SnapSide.Right,"right edge and negative monitor coordinates");
+        var two=WindowSnapLayout.Insert(a,target,b,dragged,SnapSide.Right,work)!;
+        Check(two.Bounds.Count==2&&two.Bounds[1].Right==two.Bounds[2].Left&&two.Bounds[1].Height==two.Bounds[2].Height,"two adjoining windows");
+        var three=WindowSnapLayout.Insert(two.Root,two.Area,c,new System.Drawing.Rectangle(-1920,745,1920,500),SnapSide.Bottom,work)!;
+        Check(three.Bounds.Count==3&&three.Bounds[1].Bottom==three.Bounds[3].Top&&three.Bounds[2].Bottom==three.Bounds[3].Top,"third is full-width below the pair");
+        Check(three.Bounds[1].Height<two.Bounds[1].Height&&three.Bounds[3].Width==three.Area.Width,"existing pair resized when monitor space runs out");
+        Check(three.Bounds.Values.All(r=>work.Contains(r)&&r.Width>=330&&r.Height>=220),"minimum size and work area");
+        long sum=three.Bounds.Values.Sum(r=>(long)r.Width*r.Height);Check(sum==(long)three.Area.Width*three.Area.Height,"no gaps or overlaps");
+        Check(WindowSnapLayout.Near(new System.Drawing.Rectangle(-930,750,600,250),target,18)==null,"corner-only touch does not snap");
+        Check(WindowSnapLayout.Insert(two.Root,two.Area,c,dragged,SnapSide.Right,new System.Drawing.Rectangle(0,0,900,400))==null,"insufficient minimum width");
+        var d=new SnapLeaf(4,new System.Drawing.Size(330,220));
+        var bottom=three.Bounds[3];
+        var fourth=new System.Drawing.Rectangle(bottom.Right+25,bottom.Top,650,bottom.Height);
+        var filled=WindowSnapLayout.FillLane(three.Root,three.Area,d,fourth,36,work);
+        Check(filled.HasValue,"fourth fills bottom lane at strengthened distance");
+        var four=filled!.Value.Plan;
+        Check(four.Area==three.Area&&four.Bounds.Count==4,"fourth does not enlarge group");
+        Check(four.Bounds[1].Right==four.Bounds[3].Right&&four.Bounds[2].Left==four.Bounds[4].Left,"2x2 columns align");
+        Check(four.Bounds[3].Right==four.Bounds[4].Left&&four.Bounds[3].Top==four.Bounds[4].Top,"bottom row side-by-side");
+        Check(four.Bounds.Values.Sum(r=>(long)r.Width*r.Height)==(long)four.Area.Width*four.Area.Height,"four fills area without gaps");
+        var interior=new System.Drawing.Rectangle(bottom.Right-650,bottom.Top,650,bottom.Height);
+        Check(WindowSnapLayout.FillLane(three.Root,three.Area,d,interior,36,work).HasValue,"fourth can be aligned inside outer half");
+        var belowRight=new System.Drawing.Rectangle(bottom.Right-650,bottom.Bottom+25,650,250);
+        Check(WindowSnapLayout.FillLane(three.Root,three.Area,d,belowRight,36,work).HasValue,"offset bottom drop fills an empty half");
+        var belowCentre=new System.Drawing.Rectangle(bottom.Left+(bottom.Width-650)/2,bottom.Bottom+25,650,250);
+        Check(WindowSnapLayout.FillLane(three.Root,three.Area,d,belowCentre,36,work)==null,"centred drop can create a new row");
+        Check(WindowSnapLayout.Near(fourth,bottom,18)==null&&WindowSnapLayout.Near(fourth,bottom,36)!=null,"stronger magnet");
+        var natural=WindowSnapLayout.NaturalSize(four.Root.Remove(4)!,_=>new System.Drawing.Size(650,500));
+        Check(natural.Width==1300&&natural.Height==1000,"preferred sizes instead of expanded bounds");
+        var restored=WindowSnapLayout.Fit(new System.Drawing.Rectangle(-1800,50,1920,800),new System.Drawing.Size(650,500),work);
+        Check(restored.Size==new System.Drawing.Size(650,500)&&restored.Location==new System.Drawing.Point(-1800,50),"restore original size at current location");
+        Check(three.Root.Remove(3) is SnapSplit&&three.Root.Remove(1) is SnapSplit,"detach collapses split");
+        foreach(var side in Enum.GetValues<SnapSide>()){
+            var plan=WindowSnapLayout.Insert(a,target,b,dragged,side,work)!;
+            Check(plan.Bounds.Values.All(r=>work.Contains(r))&&!plan.Bounds[1].IntersectsWith(plan.Bounds[2]),"all sides");
+        }
+    }
     static void Bridge()
     {
-        var expected=new Dictionary<string,string[]> { ["connection"]=["connect","chooseKey","disconnect","language","toggle","draftProtocol","forget","layout"], ["advanced"]=["advancedApply","advancedReset"], ["local"]=["manage","local","selection","nativeDrag","upload","download"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError"], ["transfer"]=["cancel"], ["logs"]=[] };
+        var expected=new Dictionary<string,string[]> { ["connection"]=["connect","chooseKey","disconnect","language","toggle","draftProtocol","forget","layout","downloadUrl","theme"], ["advanced"]=["advancedApply","advancedReset"], ["url"]=["directDownload","cancel"], ["local"]=["manage","local","selection","nativeDrag","upload","download","preview"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError","preview"], ["preview"]=["closePreview","mediaReady","mediaRejected"], ["transfer"]=["cancel","resetConnections","skipVerification"], ["logs"]=[] };
         var actions=expected.Values.SelectMany(x=>x).Append("ready").Append("unknown").Distinct();
         foreach(var pair in expected)foreach(var action in actions)Check(MainForm.AllowedAction(pair.Key,action)==(action=="ready"||pair.Value.Contains(action)),pair.Key+":"+action);
         Check(!MainForm.AllowedAction("unknown","download"),"unknown window");
@@ -413,7 +494,7 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.5.2.0 已啟動").Contains("1.5.2.0"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.7.0.2 已啟動").Contains("1.7.0.2"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void Credentials()
@@ -517,9 +598,20 @@ internal static class Program
     }
     static void Adaptive()
     {
-        var a=new AdaptivePolicy(12,true);Check(a.Limit==4,"start at four");a.Observe(1000,5,false);Check(a.Limit==6,"probe up");a.Observe(1000,5,false);Check(a.Limit==4,"no gain, revert");a.Observe(1,5,false);Check(a.Limit==4,"low rate is not failure");
+        var a=new AdaptivePolicy(12,true);Check(a.Limit==4,"start at four");a.Observe(1000,10,false);Check(a.Limit==6,"probe up");a.Observe(1000,10,false);Check(a.Limit==6,"settle before judging");a.Observe(1000,10,false);Check(a.Limit==4,"no gain, revert");a.Observe(1,10,false);Check(a.Limit==4,"low rate is not failure");
         var manual=new AdaptivePolicy(12,false);manual.Observe(0,5,true);Check(manual.Limit==12,"fixed mode");
         var fail=new AdaptivePolicy(12,true);fail.Observe(0,1,true);Check(fail.Limit==2,"failure backoff");
+        fail.Observe(0,1,true);Check(fail.Limit==2,"same failure burst does not halve again");
+        fail.Observe(0,31,true);Check(fail.Limit==1,"later failure can back off");
+        var reset=new AdaptivePolicy(12,true);reset.Observe(2000,10,false);reset.Rebaseline();Check(reset.Limit==4,"reset rebaselines probe");reset.Observe(2000,10,false);Check(reset.Limit==6,"reset does not reduce ceiling");
+        var r=new ChunkWork(1);Check(r.TryTake(out var original),"reset chunk");r.Requeue(original);Check(r.TryTake(out var replay)&&replay==original,"reset preserves attempt budget");r.Complete();Check(r.Done,"one complete after replay");
+        var st=new TransferState(1){AllowControls=true,AllowSkip=true};
+        st.SetPhase(TransferPhase.ServerVerification);Check(!st.CanSkip&&!st.TryRequestSkip(st.ControlId),"upload preflight cannot be skipped");
+        st.SetPhase(TransferPhase.Downloading);Check(!st.TryRequestReset("old")&&st.TryRequestReset(st.ControlId)&&!st.TryRequestReset(st.ControlId)&&st.ResetGeneration==1,"job scoped reset and throttle");
+        st.SetPhase(TransferPhase.ServerVerification);st.BeginOptionalVerification(false);Check(!st.CanSkip,"mandatory verification");
+        st.BeginOptionalVerification(true);Check(st.CanSkip&&!st.TryRequestSkip("old")&&st.TryRequestSkip(st.ControlId)&&!st.TryRequestSkip(st.ControlId),"optional skip one time");
+        st.EndOptionalVerification();Check(!st.CanSkip,"skip closed");st.MarkVerificationSkipped();st.SetPhase(TransferPhase.Completed);Check(st.Phase.Label=="Completed (SHA-256 skipped)","honest completion label");
+        st.DisableControls();Check(!st.CanReset&&!st.CanSkip,"controls disabled at end");
         var q=new ChunkWork(2);Check(q.TryTake(out var first)&&first.Index==0&&first.Attempt==1,"first chunk");Check(q.TryTake(out var second)&&second.Index==1,"second chunk");q.Retry(first);q.Complete();Check(!q.Done&&q.TryTake(out var retried)&&retried.Index==0&&retried.Attempt==2,"requeue ownership");q.Complete();Check(q.Done&&!q.TryTake(out _),"exactly two completions");
     }
     static void HashCommands()
@@ -607,6 +699,253 @@ internal static class Program
             }).GetAwaiter().GetResult();
             Check(files.Count==4&&Enumerable.Range(0,2).All(i=>files.TryGetValue("/parallel-"+i+".pptx",out var data)&&data.AsSpan().SequenceEqual(expected)),"parallel uploads");
         }finally{stop.Cancel();listener.Stop();try{server.GetAwaiter().GetResult();}catch(SocketException) when(stop.IsCancellationRequested){}}
+    }
+    static void QuickLookMediaTests()
+    {
+        var fixtures=new Dictionary<string,string>{
+            ["aac"]="//FQQAOf/N4CAExhdmM2MS4xOS4xMDEAAjBADv/xUEABf/wBGCAH//FQQAF//AEYIAc=",
+            ["flac"]="ZkxhQwAAACICQAJAAAANAAANAfQA8AAAAUDqfXvW7s6Z6zXaoeXx3s1ghAAALAwAAABMYXZmNjEuNy4xMDMBAAAAFAAAAGVuY29kZXI9TGF2ZjYxLjcuMTAz//h0CAABPz0AAAA92g==",
+            ["m4a"]="AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAAhmcmVlAAAAJW1kYXTeAgBMYXZjNjEuMTkuMTAxAAIwQA4BGCAHARggBwAAAwZtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAAKAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACMXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAAKAAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAACgAAAQAAAEAAAAAAaltZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAKxEAAAK5FXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAAFUbWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAEYc3RibAAAAGpzdHNkAAAAAAAAAAEAAABabXA0YQAAAAAAAAABAAAAAAAAAAAAAQAQAAAAAKxEAAAAAAA2ZXNkcwAAAAADgICAJQABAASAgIAXQBUAAAAAAH0AAAAOVQWAgIAFEghW5QAGgICAAQIAAAAgc3R0cwAAAAAAAAACAAAAAgAABAAAAAABAAAC5AAAABxzdHNjAAAAAAAAAAEAAAABAAAAAwAAAAEAAAAgc3RzegAAAAAAAAAAAAAAAwAAABUAAAAEAAAABAAAABRzdGNvAAAAAAAAAAEAAAAsAAAAGnNncGQBAAAAcm9sbAAAAAIAAAAB//8AAAAcc2JncAAAAAByb2xsAAAAAQAAAAMAAAABAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMw==",
+            ["mov"]="AAAAFGZ0eXBxdCAgAAACAHF0ICAAAAAId2lkZQAAAs1tZGF0AAACrQYF//+p3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD00MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAQZYiEABX//vfJ78Cm69vfgQAAAuttb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACV3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAEAAAABAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAA+gAAAAAAAEAAAAAAc9tZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAABAAH//AAAAAAAtaGRscgAAAABtaGxydmlkZQAAAAAAAAAAAAAAAAxWaWRlb0hhbmRsZXIAAAF6bWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAALGhkbHIAAAAAZGhscnVybCAAAAAAAAAAAAAAAAALRGF0YUhhbmRsZXIAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAEOc3RibAAAAKpzdHNkAAAAAAAAAAEAAACaYXZjMQAAAAAAAAABAAAAAEZGTVAAAAIAAAACAAAQABAASAAAAEgAAAAAAAAAARVMYXZjNjEuMTkuMTAxIGxpYngyNjQAAAAAAAAAAAAAABj//wAAADRhdmNDAWQACv/hABdnZAAKrNlewEQAAAMABAAAAwAIPEiWWAEABmjr48siwP34+AAAAAAQcGFzcAAAAAEAAAABAAAAGHN0dHMAAAAAAAAAAQAAAAEAAEAAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAAsUAAAABAAAAFHN0Y28AAAAAAAAAAQAAACQAAAAgdWR0YQAAABipc3dyAAxVxExhdmY2MS43LjEwMw==",
+            ["mp3"]="SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzAAAAAAAAAAAAAAD/+0DAAAAAAAAAAAAAAAAAAAAAAABJbmZvAAAADwAAAAUAAALAAGhoaGhoaGhoaGhoaGhoaGhoaGiOjo6Ojo6Ojo6Ojo6Ojo6Ojo6OjrS0tLS0tLS0tLS0tLS0tLS0tLS02tra2tra2tra2tra2tra2tra2tr//////////////////////////wAAAABMYXZjNjEuMTkAAAAAAAAAAAAAAAAkAwYAAAAAAAACwMvx0WoAAAAAAP/7EMQAA8AAAaQAAAAgAAA0gAAABExBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sSxCmDwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//sQxFODwAABpAAAACAAADSAAAAEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xLEfQPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/+xDEpwPAAAGkAAAAIAAANIAAAARVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQ==",
+            ["mp4"]="AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAAs1tZGF0AAACrQYF//+p3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTMgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDExMyBtZT1oZXggc3VibWU9NyBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MSA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJfYWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MSB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD00MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAQZYiEABX//vfJ78Cm69vfgQAAAxRtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACP3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAEAAAABAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAA+gAAAAAAAEAAAAAAbdtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAABAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFibWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABInN0YmwAAAC+c3RzZAAAAAAAAAABAAAArmF2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAEAAQAEgAAABIAAAAAAAAAAEVTGF2YzYxLjE5LjEwMSBsaWJ4MjY0AAAAAAAAAAAAAAAY//8AAAA0YXZjQwFkAAr/4QAXZ2QACqzZXsBEAAADAAQAAAMACDxIllgBAAZo6+PLIsD9+PgAAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAFigAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAEAAEAAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAAsUAAAABAAAAFHN0Y28AAAAAAAAAAQAAADAAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYxLjcuMTAz",
+            ["ogg"]="T2dnUwACAAAAAAAAAAC2R3jBAAAAAOfn9G4BHgF2b3JiaXMAAAAAAUAfAAAAAAAAgFcAAAAAAACZAU9nZ1MAAAAAAAAAAAAAtkd4wQEAAADIgVeXCz////////////+1A3ZvcmJpcwwAAABMYXZmNjEuNy4xMDMBAAAAHwAAAGVuY29kZXI9TGF2YzYxLjE5LjEwMSBsaWJ2b3JiaXMBBXZvcmJpcxJCQ1YBAAABAAxSFCElGVNKYwiVUlIpBR1jUFtHHWPUOUYhZBBTiEkZpXtPKpVYSsgRUlgpRR1TTFNJlVKWKUUdYxRTSCFT1jFloXMUS4ZJCSVsTa50FkvomWOWMUYdY85aSp1j1jFFHWNSUkmhcxg6ZiVkFDpGxehifDA6laJCKL7H3lLpLYWKW4q91xpT6y2EGEtpwQhhc+211dxKasUYY4wxxsXiUyiC0JBVAAABAABABAFCQ1YBAAoAAMJQDEVRgNCQVQBABgCAABRFcRTHcRxHkiTLAkJDVgEAQAAAAgAAKI7hKJIjSZJkWZZlWZameZaouaov+64u667t6roOhIasBADIAAAYhiGH3knMkFOQSSYpVcw5CKH1DjnlFGTSUsaYYoxRzpBTDDEFMYbQKYUQ1E45pQwiCENInWTOIEs96OBi5zgQGrIiAIgCAACMQYwhxpBzDEoGIXKOScggRM45KZ2UTEoorbSWSQktldYi55yUTkompbQWUsuklNZCKwUAAAQ4AAAEWAiFhqwIAKIAABCDkFJIKcSUYk4xh5RSjinHkFLMOcWYcowx6CBUzDHIHIRIKcUYc0455iBkDCrmHIQMMgEAAAEOAAABFkKhISsCgDgBAIMkaZqlaaJoaZooeqaoqqIoqqrleabpmaaqeqKpqqaquq6pqq5seZ5peqaoqp4pqqqpqq5rqqrriqpqy6ar2rbpqrbsyrJuu7Ks256qyrapurJuqq5tu7Js664s27rkearqmabreqbpuqrr2rLqurLtmabriqor26bryrLryratyrKua6bpuqKr2q6purLtyq5tu7Ks+6br6rbqyrquyrLu27au+7KtC7vourauyq6uq7Ks67It67Zs20LJ81TVM03X9UzTdVXXtW3VdW1bM03XNV1XlkXVdWXVlXVddWVb90zTdU1XlWXTVWVZlWXddmVXl0XXtW1Vln1ddWVfl23d92VZ133TdXVblWXbV2VZ92Vd94VZt33dU1VbN11X103X1X1b131htm3fF11X11XZ1oVVlnXf1n1lmHWdMLqurqu27OuqLOu+ruvGMOu6MKy6bfyurQvDq+vGseu+rty+j2rbvvDqtjG8um4cu7Abv+37xrGpqm2brqvrpivrumzrvm/runGMrqvrqiz7uurKvm/ruvDrvi8Mo+vquirLurDasq/Lui4Mu64bw2rbwu7aunDMsi4Mt+8rx68LQ9W2heHVdaOr28ZvC8PSN3a+AACAAQcAgAATykChISsCgDgBAAYhCBVjECrGIIQQUgohpFQxBiFjDkrGHJQQSkkhlNIqxiBkjknIHJMQSmiplNBKKKWlUEpLoZTWUmotptRaDKG0FEpprZTSWmopttRSbBVjEDLnpGSOSSiltFZKaSlzTErGoKQOQiqlpNJKSa1lzknJoKPSOUippNJSSam1UEproZTWSkqxpdJKba3FGkppLaTSWkmptdRSba21WiPGIGSMQcmck1JKSamU0lrmnJQOOiqZg5JKKamVklKsmJPSQSglg4xKSaW1kkoroZTWSkqxhVJaa63VmFJLNZSSWkmpxVBKa621GlMrNYVQUgultBZKaa21VmtqLbZQQmuhpBZLKjG1FmNtrcUYSmmtpBJbKanFFluNrbVYU0s1lpJibK3V2EotOdZaa0ot1tJSjK21mFtMucVYaw0ltBZKaa2U0lpKrcXWWq2hlNZKKrGVklpsrdXYWow1lNJiKSm1kEpsrbVYW2w1ppZibLHVWFKLMcZYc0u11ZRai621WEsrNcYYa2415VIAAMCAAwBAgAlloNCQlQBAFAAAYAxjjEFoFHLMOSmNUs45JyVzDkIIKWXOQQghpc45CKW01DkHoZSUQikppRRbKCWl1losAACgwAEAIMAGTYnFAQoNWQkARAEAIMYoxRiExiClGIPQGKMUYxAqpRhzDkKlFGPOQcgYc85BKRljzkEnJYQQQimlhBBCKKWUAgAAChwAAAJs0JRYHKDQkBUBQBQAAGAMYgwxhiB0UjopEYRMSielkRJaCylllkqKJcbMWomtxNhICa2F1jJrJcbSYkatxFhiKgAA7MABAOzAQig0ZCUAkAcAQBijFGPOOWcQYsw5CCE0CDHmHIQQKsaccw5CCBVjzjkHIYTOOecghBBC55xzEEIIoYMQQgillNJBCCGEUkrpIIQQQimldBBCCKGUUgoAACpwAAAIsFFkc4KRoEJDVgIAeQAAgDFKOSclpUYpxiCkFFujFGMQUmqtYgxCSq3FWDEGIaXWYuwgpNRajLV2EFJqLcZaQ0qtxVhrziGl1mKsNdfUWoy15tx7ai3GWnPOuQAA3AUHALADG0U2JxgJKjRkJQCQBwBAIKQUY4w5h5RijDHnnENKMcaYc84pxhhzzjnnFGOMOeecc4wx55xzzjnGmHPOOeecc84556CDkDnnnHPQQeicc845CCF0zjnnHIQQCgAAKnAAAAiwUWRzgpGgQkNWAgDhAACAMZRSSimllFJKqKOUUkoppZRSAiGllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimVUkoppZRSSimllFJKKaUAIN8KBwD/BxtnWEk6KxwNLjRkJQAQDgAAGMMYhIw5JyWlhjEIpXROSkklNYxBKKVzElJKKYPQWmqlpNJSShmElGILIZWUWgqltFZrKam1lFIoKcUaS0qppdYy5ySkklpLrbaYOQelpNZaaq3FEEJKsbXWUmuxdVJSSa211lptLaSUWmstxtZibCWlllprqcXWWkyptRZbSy3G1mJLrcXYYosxxhoLAOBucACASLBxhpWks8LR4EJDVgIAIQEABDJKOeecgxBCCCFSijHnoIMQQgghREox5pyDEEIIIYSMMecghBBCCKGUkDHmHIQQQgghhFI65yCEUEoJpZRSSucchBBCCKWUUkoJIYQQQiillFJKKSGEEEoppZRSSiklhBBCKKWUUkoppYQQQiillFJKKaWUEEIopZRSSimllBJCCKGUUkoppZRSQgillFJKKaWUUkooIYRSSimllFJKCSWUUkoppZRSSikhlFJKKaWUUkoppQAAgAMHAIAAI+gko8oibDThwgMQAAAAAgACTACBAYKCUQgChBEIAAAAAAAIAPgAAEgKgIiIaOYMDhASFBYYGhweICIkAAAAAAAAAAAAAAAABE9nZ1MABEABAAAAAAAAtkd4wQIAAABwBThfAwEBAQAAAA==",
+            ["opus"]="T2dnUwACAAAAAAAAAAAP+grHAAAAAGDfdfsBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAAA/6CscBAAAAQaryTwE9T3B1c1RhZ3MMAAAATGF2ZjYxLjcuMTAzAQAAAB0AAABlbmNvZGVyPUxhdmM2MS4xOS4xMDEgbGlib3B1c09nZ1MABPgTAAAAAAAAD/oKxwIAAACiUvAoBgMDAwMDA/j//vj//vj//vj//vj//vj//g==",
+            ["wav"]="UklGRsYCAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAATElTVBoAAABJTkZPSVNGVA0AAABMYXZmNjEuNy4xMDMAAGRhdGGAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+            ["webm"]="GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAHmEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggHQ7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAj0AAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WItm1iJBhPOZ6cgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4Q7msoA4JCwgRC6gRCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WItm1iJBhPOZ5nyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1qOeBAKOjgQAAgBACAJ0BKhAAEAAARwiFhYiZhIgCAgAMDWAA/v+rUIAcU7trkbuPs4EAt4r3gQHxggGj8IED",
+        };
+        foreach(var (kind,encoded) in fixtures){
+            byte[] bytes=Convert.FromBase64String(encoded);
+            Check(QuickLook.Kind("sample."+kind)==kind,"media extension "+kind);
+            var content=QuickLook.Decode(kind,bytes);
+            Check(content.Kind==QuickLookMedia.DisplayKind(kind)&&content.Media==bytes&&content.Image==null&&content.Mime.StartsWith(content.Kind+"/",StringComparison.Ordinal),"media fixture "+kind);
+            Reject<QuickLook.Rejected>(()=>QuickLook.Decode(kind,Encoding.UTF8.GetBytes("<html>fake media</html>")));
+            Reject<QuickLook.Rejected>(()=>QuickLook.Decode(kind,bytes[..3]));
+        }
+        Check(QuickLook.Kind("sample.m3u8")==""&&QuickLook.Kind("sample.mpd")==""&&QuickLook.Kind("sample.exe")=="","no external playlists");
+        Check(QuickLook.Limit("mp3")==QuickLookMedia.AudioLimit&&QuickLook.Limit("mp4")==QuickLookMedia.VideoLimit,"media caps");
+        Reject<QuickLook.Rejected>(()=>QuickLook.CheckLength(QuickLookMedia.VideoLimit+1L,QuickLookMedia.VideoLimit));
+        byte[] b=Enumerable.Range(0,10).Select(x=>(byte)x).ToArray();
+        void Response(string method,string? range,int status,byte[] expected,string? contentRange,bool media=true){
+            var result=PreviewHttp.Create(b,"video/mp4",method,range,media);
+            using var body=result.Body;using var output=new MemoryStream();
+            body.CopyTo(output);Check(result.Status==status&&output.ToArray().AsSpan().SequenceEqual(expected),"range response "+range);
+            Check(result.Headers.Contains("Cache-Control: no-store")&&result.Headers.Contains("X-Content-Type-Options: nosniff"),"response hardening");
+            Check(contentRange==null?!result.Headers.Contains("Content-Range:"):result.Headers.Contains("Content-Range: "+contentRange+"\r\n"),"content range "+range);
+        }
+        Response("GET",null,200,b,null);
+        Response("HEAD","bytes=3-5",200,[],null);
+        Response("GET","bytes=3-5",206,[3,4,5],"bytes 3-5/10");
+        Response("GET","bytes=8-",206,[8,9],"bytes 8-9/10");
+        Response("GET","bytes=-2",206,[8,9],"bytes 8-9/10");
+        Response("GET","bytes=-999",206,b,"bytes 0-9/10");
+        Response("GET","bytes=7-200",206,[7,8,9],"bytes 7-9/10");
+        foreach(string range in new[]{"bytes=10-","bytes=5-4","bytes=-0","bytes=0-1,3-4","bytes=+1-","bytes=999999999999999999999-","items=1-2","bytes=1 -2","bytes=--2","bytes=","bytes=-","bytes=0-1\r\nInjected: true"})
+            Response("GET",range,416,[],"bytes */10");
+        Response("GET","bytes=3-5",200,b,null,false);
+        using(var range=PreviewHttp.Create(b,"video/mp4","GET","bytes=3-5",true).Body){
+            Check(range.Length==3&&range.Position==0&&!range.CanWrite,"read-only slice");
+            Check(range.ReadByte()==3&&range.Seek(2,SeekOrigin.Begin)==2&&range.ReadByte()==5&&range.ReadByte()==-1,"slice seek");
+        }
+        Check(QuickLook.Read(new MemoryStream(b),b.Length,16,CancellationToken.None).AsSpan().SequenceEqual(b),"known length fast path");
+        Reject<IOException>(()=>QuickLook.Read(new MemoryStream(b),9,16,CancellationToken.None));
+        Reject<IOException>(()=>QuickLook.Read(new MemoryStream(b),11,16,CancellationToken.None));
+        Reject<QuickLook.Rejected>(()=>QuickLook.Read(new MemoryStream(b),10,9,CancellationToken.None));
+        string file=Path.Combine(root,"media-preview.mp3");
+        File.WriteAllBytes(file,Convert.FromBase64String(fixtures["mp3"]));
+        Check(QuickLook.Decode("mp3",QuickLook.Local(file,QuickLookMedia.AudioLimit,CancellationToken.None)).Kind=="audio","local pinned audio");
+        using(var server=new Fixture(method=>method=="PROPFIND"?Listing(Row("/clip.mp3","3")):"longer than listed"))
+        using(var dav=server.Open())Reject<IOException>(()=>dav.Preview("/clip.mp3",3,QuickLookMedia.AudioLimit,CancellationToken.None));
+    }
+
+    static void QuickLookTests()
+    {
+        var ct=CancellationToken.None;
+        Check(QuickLook.Kind("x.SVG")=="text"&&QuickLook.Kind("x.html")=="text"&&QuickLook.Kind("x.exe")==""&&QuickLook.Kind("x.JPEG")=="jpeg","format allowlist");
+        string literal="<script>alert(1)</script>\n文字";
+        var text=QuickLook.Decode("text",Encoding.UTF8.GetBytes(literal));
+        Check(text.Text==literal&&text.Image==null,"source text unchanged");
+        Check(QuickLook.Decode("text",[0xff,0xfe,0x41,0]).Text=="A","UTF16 BOM");
+        Check(QuickLook.Decode("text",Encoding.UTF8.GetBytes("x\u202ey")).Text=="x[U+202E]y","visible bidi");
+        Reject<QuickLook.Rejected>(()=>QuickLook.Decode("text",[0xff,0xff]));
+        Reject<QuickLook.Rejected>(()=>QuickLook.Decode("text",[0,1]));
+        Reject<QuickLook.Rejected>(()=>QuickLook.Decode("png",Encoding.UTF8.GetBytes(literal)));
+        Reject<QuickLook.Rejected>(()=>QuickLook.Read(new MemoryStream(new byte[9]),-1,8,ct));
+        Reject<IOException>(()=>QuickLook.Read(new MemoryStream(new byte[4]),5,8,ct));
+        using(var bounded=new QuickLook.BoundedOutput(8)){
+            bounded.Write(new byte[8]);Reject<QuickLook.Rejected>(()=>bounded.WriteByte(1));
+            Reject<QuickLook.Rejected>(()=>bounded.SetLength(9));Reject<QuickLook.Rejected>(()=>bounded.Position=9);
+            Check(bounded.Length==8,"bounded output unchanged");
+        }
+        using(var cancel=new CancellationTokenSource()){cancel.Cancel();Reject<OperationCanceledException>(()=>QuickLook.Read(new MemoryStream([1,2]),2,8,cancel.Token));}
+        var samples=new Dictionary<string,string>{
+            ["png"]="iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGNcpRHFwMDAxMDAgKAAFugBMg0J8+sAAAAASUVORK5CYII=",
+            ["jpeg"]="/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAADAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDlKKKKs+2P/9k=",
+            ["gif"]="R0lGODdhAgADAIEAAKooWgAAAAAAAAAAACwAAAAAAgADAAAIBgABCBwYEAA7",
+            ["webp"]="UklGRjQAAABXRUJQVlA4ICgAAABwAQCdASoCAAMAAUAmJaACdAFAAAD+8NWNdv/XAf/84D//nAfw1AAA",
+        };
+        foreach(var (kind,encoded) in samples){
+            byte[] bytes=Convert.FromBase64String(encoded);
+            var content=QuickLook.Decode(kind,bytes);Check(content.Width==2&&content.Height==3&&content.Image==bytes,"static "+kind);
+            Reject<QuickLook.Rejected>(()=>QuickLook.Decode(kind,bytes[..(bytes.Length/2)]));
+        }
+        byte[] png=Convert.FromBase64String(samples["png"]);
+        BinaryPrimitives.WriteUInt32BigEndian(png.AsSpan(16),99999);
+        Reject<QuickLook.Rejected>(()=>QuickLook.Decode("png",png));
+        Reject<QuickLook.Rejected>(()=>QuickLook.Decode("gif",Convert.FromBase64String("R0lGODlhAgADAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgADAAAIBgABCBwYEAAh+QQBCgABACwAAAAAAgADAIEAAP8AAAAAAAAAAAAIBgABCBwYEAA7")));
+        string path=Path.Combine(root,"quick-look.txt");File.WriteAllText(path,literal,new UTF8Encoding(false));
+        Check(QuickLook.Decode("text",QuickLook.Local(path,QuickLook.TextLimit,ct)).Text==literal,"pinned local source");
+        Check(File.ReadAllText(path)==literal,"preview does not modify source");
+        using(var fixture=new Fixture(method=>method=="PROPFIND"?Listing(Row("/ok.txt")):"fixture"))
+        using(var dav=fixture.Open())Check(Encoding.UTF8.GetString(dav.Preview("/ok.txt",7,8,ct))=="fixture","DAV memory preview");
+        using(var fixture=new Fixture(method=>method=="PROPFIND"?Listing(Row("/ok.txt")):"longer than expected"))
+        using(var dav=fixture.Open())Reject<IOException>(()=>dav.Preview("/ok.txt",7,8,ct));
+    }
+
+    static void CliTests()
+    {
+        string pin="SHA256:"+Convert.ToBase64String(new byte[32]).TrimEnd('=');
+        string[] get=["get","--host","example.test","--user","me","--host-key",pin,"--remote","/file","--output","file.bin"];
+        string[] http=["http","--url","https://example.test/a","--output","file.bin"];
+        var valid=CliProgram.Parse([..get,"--workers","64","--chunk","256","--resume","--verify","--secondary-host","::1","--secondary-host-key",pin],_=>null);
+        Check(valid.Workers==64&&valid.Chunk==256L*1048576&&valid.Resume&&valid.Verify&&valid.SecondaryHost=="::1","multi-stream CLI");
+        Check(CliProgram.Parse(http,_=>null).Workers==8,"default workers");
+        Check(CliProgram.Parse(["http","--url-env","--output","file.bin"],name=>name=="MS_SFTP_URL"?"https://example.test/a?token=hidden":null).Url.Contains("token=hidden"),"environment URL");
+        foreach(string[] invalid in new string[][] {
+            [..http,"--password","secret"],[..http,"--workers","65"],[..http,"--workers","0"],[..http,"--workers","8","--workers","9"],
+            [..http,"--chunk","257"],[..http,"--sha256","bad"],[..http,"--url-env"],[..http,"--proxy-kind","http"],[..http,"--fixed"],
+            [..get,"--secondary-host","example.test","--secondary-host-key",pin],[..get,"--server-hash"],
+            ["get","--host","example.test","--user","me","--remote","/file","--output","file.bin"],
+            ["get","--host","example.test","--user","me","--host-key","SHA256:bad","--remote","/file","--output","file.bin"],
+            ["get","--host","example.test","--user","me","--host-key",pin,"--remote","/../file","--output","file.bin"],
+            ["put","--host","example.test","--user","me","--host-key",pin,"--remote","/file","--input","file.bin","--resume"]
+        })Reject<CliProgram.Usage>(()=>CliProgram.Parse(invalid,_=>null));
+        foreach(string cmd in new[]{"","http","get","put","ls"}){
+            using var a=new StringWriter();using var b=new StringWriter();using var err=new StringWriter();
+            string[] prefix=cmd==""?[]:[cmd];
+            Check(CliProgram.Run([..prefix,"-h"],a,err,CancellationToken.None,root).GetAwaiter().GetResult()==0,"short help");
+            Check(CliProgram.Run([..prefix,"--help"],b,err,CancellationToken.None,root).GetAwaiter().GetResult()==0,"long help");
+            Check(a.ToString()==b.ToString()&&a.ToString().Contains("Usage:")&&err.ToString().Length==0,"matching aliases");
+        }
+        Check(!CliProgram.Help("put").Contains("--resume"),"upload help has no resume");
+        Reject<CliProgram.Usage>(()=>CliProgram.LocalFile(Path.Combine(root,"drag-cache","file.bin"),root));
+        Reject<CliProgram.Usage>(()=>CliProgram.LocalFile(Path.Combine(root,"file.bin:stream"),root));
+        using var server=new DirectFixture();
+        using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        string path=Path.Combine(root,"cli-download.bin"),bad=Path.Combine(root,"cli-rejected.bin");
+        string hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(server.Payload));
+        string[] download=["http","--url",$"http://127.0.0.1:{server.Port}/range","--output",path,"--sha256",hash,"--quiet"];
+        int Run(string[] args,int expected){
+            using var output=new StringWriter();using var errors=new StringWriter();
+            var rc=CliProgram.Run(args,output,errors,cts.Token,root).GetAwaiter().GetResult();
+            using var result=System.Text.Json.JsonDocument.Parse(output.ToString());
+            Check(rc==expected&&result.RootElement.GetProperty("ok").GetBoolean()==(expected==0),"CLI exit/JSON: "+errors);
+            Check(!output.ToString().Contains("127.0.0.1")&&!errors.ToString().Contains("127.0.0.1"),"no URL disclosure");
+            return rc;
+        }
+        Run(download,0);Check(File.ReadAllBytes(path).AsSpan().SequenceEqual(server.Payload),"CLI payload");
+        SecurityHardening.RequireInternetZone(path);
+        Run(download,2);
+        Run(["http","--url",$"http://127.0.0.1:{server.Port}/html","--output",bad,"--quiet"],4);
+        Check(!File.Exists(bad),"CLI HTML rejection");
+        Run(["http","--url",$"http://127.0.0.1:{server.Port}/range","--output",bad,"--sha256",new string('0',64),"--quiet"],4);
+        Check(!File.Exists(bad),"CLI digest rejection");
+    }
+
+    static void HttpDirectTests()
+    {
+        using var server=new DirectFixture();
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));var ct=deadline.Token;
+        string Url(string path)=>"http://127.0.0.1:"+server.Port+path;
+        foreach(string invalid in new[]{"file:///C:/test","http://user:pass@localhost/a","http://localhost/a#b"})
+            Reject<HttpDirectDownload.Rejected>(()=>HttpDirectDownload.ParseUrl(invalid));
+        Check(HttpDirectDownload.LooksLikePage(Encoding.UTF8.GetBytes("  <!-- comment --> <!DOCTYPE html>")),"HTML sniff");
+        Check(!HttpDirectDownload.LooksLikePage(Encoding.UTF8.GetBytes("plain text")),"text is allowed");
+        foreach(string path in new[]{"/html","/sniff","/bad-range"})
+            Reject<HttpDirectDownload.Rejected>(()=>{using var job=HttpDirectDownload.Open(Url(path),null,ct);});
+        string plain=Path.Combine(root,"http-plain.bin");
+        using(var job=HttpDirectDownload.Open(Url("/plain"),null,ct)){
+            Check(!job.Ranged&&job.Name=="fixture.bin","single stream name");
+            job.Run(plain,512,false,true,null,new TransferState(1),ct);
+        }
+        Check(File.ReadAllBytes(plain).AsSpan().SequenceEqual(server.Payload),"single stream payload");
+        SecurityHardening.RequireInternetZone(plain);
+        string unknown=Path.Combine(root,"http-unknown.bin");
+        using(var job=HttpDirectDownload.Open(Url("/unknown"),null,ct)){
+            Check(job.Size==-1&&!job.Ranged,"unknown length");
+            job.Run(unknown,512,false,false,null,new TransferState(1),ct);
+        }
+        Check(File.ReadAllBytes(unknown).AsSpan().SequenceEqual(server.Payload),"unknown length payload");
+        string empty=Path.Combine(root,"http-empty.bin");
+        using(var job=HttpDirectDownload.Open(Url("/empty"),null,ct)){
+            Check(job.Size==0,"empty file fallback");
+            job.Run(empty,512,false,false,null,new TransferState(1),ct);
+        }
+        Check(new FileInfo(empty).Length==0,"empty file downloaded");
+        using(var job=HttpDirectDownload.Open(Url("/unsafe-name"),null,ct))Check(job.Name=="download.bin","unsafe disposition name ignored");
+        string ranged=Path.Combine(root,"http-ranges.bin");
+        using(var job=HttpDirectDownload.Open(Url("/range"),null,ct)){
+            Check(job.Ranged&&job.Size==server.Payload.Length,"strong range");
+            using(var partial=new DownloadResume(ranged,job.ResumeIdentity(ranged,512),job.Size,512)){
+                RandomAccess.Write(partial.Data.SafeFileHandle,server.Payload.AsSpan(0,512),0);partial.Record(0);
+            }
+            var state=new TransferState(4);
+            job.Run(ranged,512,true,false,null,state,ct);
+            Check(state.VerificationBytes==server.Payload.Length,"resumed content verified");
+        }
+        Check(File.ReadAllBytes(ranged).AsSpan().SequenceEqual(server.Payload),"range payload");
+        SecurityHardening.RequireInternetZone(ranged);
+        string bad=Path.Combine(root,"http-changed.bin");
+        using(var job=HttpDirectDownload.Open(Url("/changed"),null,ct))
+            Reject<HttpDirectDownload.Rejected>(()=>job.Run(bad,512,false,false,null,new TransferState(2),ct));
+        Check(!File.Exists(bad),"changed ETag never committed");
+        string wrong=Path.Combine(root,"http-hash.bin");
+        using(var job=HttpDirectDownload.Open(Url("/plain"),null,ct))
+            Reject<HttpDirectDownload.Rejected>(()=>job.Run(wrong,512,false,false,new byte[32],new TransferState(1),ct));
+        Check(!File.Exists(wrong)&&TransferBudget.ReservedBytes==0,"hash mismatch never committed");
+        using(var job=HttpDirectDownload.Open(Url("/weak"),null,ct))Check(!job.Ranged,"weak ETag falls back to full GET");
+        using(var job=HttpDirectDownload.Open(Url("/redirect"),null,ct))Check(job.Ranged,"redirect resolved");
+    }
+    sealed class DirectFixture:IDisposable
+    {
+        readonly TcpListener listener=new(IPAddress.Loopback,0);
+        readonly CancellationTokenSource stop=new();readonly Task worker;
+        public int Port=>((IPEndPoint)listener.LocalEndpoint).Port;
+        public byte[] Payload {get;}=Enumerable.Range(0,2048).Select(i=>(byte)(i%251)).ToArray();
+        public DirectFixture(){
+            listener.Start();
+            worker=Task.Run(async()=>{
+                while(!stop.IsCancellationRequested){
+                    using var socket=await listener.AcceptTcpClientAsync(stop.Token);
+                    try{
+                        using var stream=socket.GetStream();using var reader=new StreamReader(stream,Encoding.ASCII,false,4096,true);
+                        var line=await reader.ReadLineAsync(stop.Token);if(line==null)continue;
+                        string path=line.Split(' ')[1],range="";
+                        while(!string.IsNullOrEmpty(line=await reader.ReadLineAsync(stop.Token)))if(line.StartsWith("Range:",StringComparison.OrdinalIgnoreCase))range=line[6..].Trim();
+                        string status="200 OK",extra="Content-Disposition: attachment; filename=fixture.bin\r\n",mime="application/octet-stream";
+                        byte[] body=Payload;
+                        if(path=="/html"||path=="/sniff"){body=Encoding.UTF8.GetBytes("<!DOCTYPE html><html>login</html>");if(path=="/html")mime="text/html";}
+                        else if(path=="/redirect"){status="302 Found";extra="Location: /range\r\n";body=[];}
+                        else if(path=="/empty"){if(range.Length>0)status="416 Range Not Satisfiable";body=[];}
+                        else if(path=="/unsafe-name"){extra="Content-Disposition: attachment; filename=CON.txt\r\n";}
+                        else if(path is "/range" or "/weak" or "/bad-range" or "/changed"){
+                            string etag=path=="/weak"?"W/\"fixture\"":"\"fixture\"";
+                            if(range.StartsWith("bytes=")){
+                                var parts=range[6..].Split('-');int first=int.Parse(parts[0]),last=Math.Min(Payload.Length-1,int.Parse(parts[1]));
+                                status="206 Partial Content";body=Payload[first..(last+1)];
+                                extra+=$"Content-Range: bytes {(path=="/bad-range"?first+1:first)}-{last}/{Payload.Length}\r\n";
+                                if(path=="/changed"&&last!=Payload.Length-1)etag="\"changed\"";
+                            }
+                            extra+="ETag: "+etag+"\r\n";
+                        }
+                        string framing=path=="/unknown"?"":$"Content-Length: {body.Length}\r\n";
+                        byte[] headers=Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {mime}\r\n{framing}{extra}Connection: close\r\n\r\n");
+                        await stream.WriteAsync(headers,stop.Token);await stream.WriteAsync(body,stop.Token);
+                    }catch(IOException){}catch(SocketException){}
+                }
+            });
+        }
+        public void Dispose(){stop.Cancel();listener.Stop();try{worker.GetAwaiter().GetResult();}catch(OperationCanceledException){}catch(SocketException) when(stop.IsCancellationRequested){}stop.Dispose();}
     }
     static void DavDownloads()
     {

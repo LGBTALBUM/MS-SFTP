@@ -37,6 +37,41 @@ internal sealed class TransferState(int workers, bool upload = false)
 {
     public WorkerState[] Workers { get; } = Enumerable.Range(1, workers).Select(i => new WorkerState(i)).ToArray();
     public bool Upload { get; } = upload;
+    internal bool AllowControls, AllowSkip;
+    internal string ControlId { get; } = Guid.NewGuid().ToString("N");
+    int resetGeneration;
+    int skipVerification;
+    long lastReset=long.MinValue;
+    bool optionalVerification;
+    internal bool VerificationSkipped { get; private set; }
+    internal int ResetGeneration => Volatile.Read(ref resetGeneration);
+    internal bool SkipRequested => Volatile.Read(ref skipVerification)!=0;
+    bool ResetAvailable => AllowControls && phase.Phase is (TransferPhase.Uploading or TransferPhase.Downloading)
+        && (lastReset==long.MinValue || System.Diagnostics.Stopwatch.GetElapsedTime(lastReset)>=TimeSpan.FromSeconds(3));
+    internal bool CanReset { get { lock(eventGate) return ResetAvailable; } }
+    internal bool CanSkip { get { lock(eventGate) return optionalVerification&&!SkipRequested; } }
+    internal bool TryRequestReset(string id)
+    {
+        lock(eventGate){
+            if(id!=ControlId||!ResetAvailable)return false;
+            lastReset=System.Diagnostics.Stopwatch.GetTimestamp();
+            Interlocked.Increment(ref resetGeneration);return true;
+        }
+    }
+    internal bool TryRequestSkip(string id)
+    {
+        lock(eventGate){
+            if(id!=ControlId||!optionalVerification||SkipRequested)return false;
+            Interlocked.Exchange(ref skipVerification,1);return true;
+        }
+    }
+    internal void BeginOptionalVerification(bool allowed)
+    {
+        lock(eventGate){optionalVerification=allowed&&AllowSkip&&phase.Phase is (TransferPhase.ServerVerification or TransferPhase.ReadbackVerification);}
+    }
+    internal void EndOptionalVerification(){lock(eventGate){optionalVerification=false;}}
+    internal void MarkVerificationSkipped(){VerificationSkipped=true;}
+    internal void DisableControls(){lock(eventGate){AllowControls=false;optionalVerification=false;}}
     public long VerificationBytes;
     public long RetryAttempts;
     public long RetryPayloadBytes;
@@ -67,7 +102,7 @@ internal sealed class TransferState(int workers, bool upload = false)
             TransferPhase.Packing => "Packing files",
             TransferPhase.Unpacking => "Unpacking and verifying files",
             TransferPhase.CheckingSource => "Verified; checking source before deletion",
-            TransferPhase.Completed => "Completed",
+            TransferPhase.Completed => VerificationSkipped?"Completed (SHA-256 skipped)":"Completed",
             TransferPhase.SourceDeleted => "Completed (source deleted)",
             TransferPhase.Incomplete => "Incomplete; temporary file may remain: " + detail,
             TransferPhase.MoveIncomplete => "Move incomplete; see log",

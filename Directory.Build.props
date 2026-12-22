@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
+    <BaseIntermediateOutputPath Condition="'$(CliBuild)' == 'true'">obj\cli\</BaseIntermediateOutputPath>
+    <BaseOutputPath Condition="'$(CliBuild)' == 'true'">bin\cli\</BaseOutputPath>
     <SuppressImplicitGitSourceLink>true</SuppressImplicitGitSourceLink>
     <EnableSourceLink>false</EnableSourceLink>
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>

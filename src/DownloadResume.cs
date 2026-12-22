@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace MsSftp;
 
-// Opt-in, normal SFTP downloads only. No credentials on disk. One exclusive
+// Opt-in SFTP and validated direct HTTP downloads. No credentials on disk. One exclusive
 // journal lease per destination/source identity, with a bounded set of completed chunk indices.
 internal sealed class DownloadResume : IDisposable
 {

@@ -1,3 +1,79 @@
+## 1.7.0.2 — Restorable docking and balanced four-window layout
+
+- Remember each window's size and DPI before its first docking. Dragging it away restores its normal size at the drop location, clamped to the current monitor; when only one group member remains, restore it too. Explicit manual resize establishes a new normal size.
+- Reflow remaining members toward their preferred sizes after detaching, so repeatedly attaching and removing windows does not accumulate enlarged bounds.
+- A fourth window can fill the unsplit lane in a three-window T-shaped group (2 × 2 grid, or the rotated equivalent) without enlarging the group's envelope. Drop near the lane's side, outer half, or offset outer edge; a centred drop may still create an additional row/column.
+- Double the magnetic distance from 18 to 36 DIP; retain Alt to bypass, minimum-size checks and same-monitor restrictions.
+- Added geometry regressions for balanced fill, stronger magnet and restored sizes. Windows runtime tests pending.
+
+## 1.7.0.1 — Window docking and security regression fixes
+
+- Snap visible MS-SFTP native windows at the end of a title-bar drag. Join either horizontally or vertically, or insert another window along an existing group's outer edge. Reflow within the monitor work area, respecting minimum sizes; use Alt while dropping to opt out. Manually moving, resizing, hiding or maximising a member detaches it rather than unexpectedly moving the other windows.
+- MS-034: recheck video dimensions when the browser reports a resize, including after metadata; stop playback and revoke the matching memory snapshot on rejected media. This is a presentation limit, not a decoder resource sandbox.
+- MS-039: Cancel commands carry the current operation identity (including URL, folder scan and preview loading). Reject missing, stale and repeated commands; cancellation still applies to the current queue/operation.
+- Added geometry, cancellation and video resize regressions. Windows native docking and C# tests remain pending.
+
+## 1.7.0.0 — Transfer stability and control safety
+
+- Manual SFTP connection reset requeues interrupted chunks without consuming automatic retry attempts; only the owning worker closes connections at an I/O boundary. A per-job identifier and three-second reset cooldown reject stale and repeated control commands.
+- Optional SHA-256 skip is available only in final verification of ordinary single-endpoint copies. Upload preflight, multi-endpoint, resume, export, move and packed transfers retain their required checks. Skipped verification has an explicit completion phase and warning log; known hash mismatches remain fatal.
+- Adaptive probes get a ten-second settling window before assessment; related failures within thirty seconds cannot repeatedly halve the worker count. Manual reset clears the sample and rolls back an outstanding probe without lowering the ceiling.
+- Added frontend and Windows regression cases; Windows build, protocol and performance validation remain pending.
+
+## 1.6.4.2 — Connection reset and verification controls
+
+- SFTP data connections can be reset at the next cooperative I/O boundary. The current chunk is retried without consuming its retry budget. Existing completed chunks remain.
+- Optional SFTP SHA-256 verification can be skipped after confirmation. Unverified files are explicitly logged. Move, export and resume jobs retain mandatory verification.
+- Adaptive SFTP limits use 10-second samples and retain a ceiling after a rejected probe or failure, reducing repeated oscillation.
+- Controls currently apply to ordinary SFTP jobs. Other protocols and packed/batched jobs retain existing controls.
+
+## 1.6.4.1 — Transfer display and Quick Look zoom
+
+- Keep local/remote selection and sorting available while a transfer runs, including Ctrl/Shift selection; preserve surviving selections on same-directory refresh. Navigation, another transfer, file management and drag/drop remain guarded.
+- Add four exclusive transfer display modes: default table, responsive worker cards, relative instantaneous-rate lines and summary-only view. Keep progress, throughput, traffic totals and cancellation in every mode; switching never restarts a job.
+- Add content-only Quick Look zoom: image/video 25–400% relative to fit, text 50–300%; toolbar, Ctrl +/−/0 and Ctrl+wheel. Audio remains unchanged. New files reset zoom; media playback does not reload on zoom.
+- Frontend regression coverage and four locales (416 keys); Windows runtime validation pending.
+
+## 1.6.4.0 — Quick Look audio and video
+
+- Add bounded, read-only MP3/WAV/FLAC/Ogg/Opus/AAC/M4A audio and MP4/MOV/WebM video snapshots via the existing local and remote Quick Look providers.
+- Native WebView2 media controls (manual play, pause, seek, volume), explicit codec/container errors, metadata-level 4K presentation guard, and no playlist, external player or remote playback.
+- Token-scoped memory resource supports GET/HEAD and bounded single byte ranges with 200/206/416 responses; no-store, no direct remote requests from the browser.
+- Mute in the native host on close, clear media elements and revoke snapshot token; only the current loaded media can request unmute. Preserve theme and Space/Esc behavior.
+- 64-bit audio/video caps 64/128 MiB (32-bit 32/64 MiB), known-length allocation without a second full buffer, 180-second cooperative media load deadline.
+- Four locales (406 keys), generated media fixtures, range, size and lifecycle regressions. See [media preview](docs/QUICK-LOOK-MEDIA-1.6.4.md).
+
+## 1.6.3.0 — Quick Look
+
+- Add Space / Escape Quick Look and accessible preview toolbar buttons for single regular files in local and remote panes, with existing WebView2 and Light/Dark/System theme.
+- Bounded read-only memory snapshots through local pinned handles, SFTP, SMB, FTP/FTPS and WebDAV, retaining existing protocol trust and resource limits.
+- Preview UTF-8 and BOM-marked UTF-16/32 source as literal text; static PNG/JPEG/GIF/WebP with bounded size and dimensions. Reject active content rendering, mismatched signatures, animated images and oversized payloads.
+- Dedicated preview bridge and private no-store image resource scoped by an ephemeral token, cleared on close. Four locales and frontend/Windows regression cases.
+- See [Quick Look](docs/QUICK-LOOK-1.6.3.md); audio/video is deferred.
+
+## 1.6.2.0 — Console CLI
+
+- Add a separate Windows console executable (MS-SFTP-cli.exe) using the same C# project and transfer core.
+- HTTP(S) direct download, SFTP single-file get/put and bounded JSON directory listing; mandatory SSH host-key pins, password environment variable or no-echo prompt, private key and explicit proxy.
+- SFTP adaptive multi-stream, dual endpoints, optional SHA-256 verification and download resume; HTTP strong-validator Range and optional expected checksum.
+- Global and command-specific `--help` / `-h`, version, JSON stdout, diagnostic stderr, exit codes and Ctrl+C cancellation. No destructive commands or overwrite.
+- Include CLI in x64/x86/ARM64 installers; validate Windows/Console PE subsystems and smoke-test help aliases. See [CLI](docs/CLI-1.6.2.md).
+
+## 1.6.1.0 — Global theme and URL WebView
+
+- Add persistent Light, Dark and System preferences, shared across all embedded WebView2 windows and custom WinForms chrome.
+- Theme native drag/drop and export controls; retain OS high-contrast priority and OS-owned file dialogs.
+- Replace the native direct HTTP URL input dialog with a dedicated embedded WebView2 window. Keep URL/checksum out of snapshots and logs; allow cancellation during HTTP probe/download.
+- Add four-language labels and theme/URL bridge regression fixtures.
+
+## 1.6.0.0 — HTTP(S) direct downloads
+
+- Add a separate URL download launcher with no SFTP/WebDAV connection required.
+- Probe actual HTTP Range responses; use bounded parallel transfers and opt-in checkpoint resume only with a strong ETag.
+- Reject HTML response types and common HTML signatures, apply explicit proxy configuration, bounded redirects and existing disk/MOTW/handle commit protections.
+- Optional expected SHA-256 or full remote readback verification; resumed downloads require verification.
+- Add loopback fixtures and four-language labels. See [HTTP Direct Download](docs/HTTP-DIRECT-1.6.md).
+
 ## 1.5.2.0 — Security and packed transfer corrections
 
 - Fix packed TAR upload lifetime and enforce the archive ceiling inside SFTP transfer.

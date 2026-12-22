@@ -14,6 +14,9 @@ $compiler = (Resolve-Path -LiteralPath $ISCC).Path
 if (-not (Test-Path -LiteralPath (Join-Path $publish 'MS-SFTP.exe') -PathType Leaf)) {
     throw 'Published executable is missing.'
 }
+if (-not (Test-Path -LiteralPath (Join-Path $publish 'cli/MS-SFTP-cli.exe') -PathType Leaf)) {
+    throw 'Published CLI is missing.'
+}
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $output = (Resolve-Path -LiteralPath $OutputDir).Path
 $script = Join-Path $PSScriptRoot 'MS-SFTP.iss'

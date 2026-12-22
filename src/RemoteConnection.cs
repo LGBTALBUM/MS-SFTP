@@ -39,6 +39,7 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
         for(int i=0;i<parts.Length;i++){var matches=FolderEntries(parent,ct).Where(x=>x.Name==parts[i]).ToList();bool dir=i<parts.Length-1||directory;if(matches.Count!=1||matches[0].Directory!=dir||(!dir&&!matches[0].Regular))throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));parent=Join(parent,parts[i]);}
     }
 
+    internal abstract byte[] Preview(string remote,long expected,int limit,CancellationToken ct);
     protected abstract void Upload(string local,string remote,Action<long> progress,CancellationToken ct);
     protected abstract FileStream Download(string remote,string local,Action<long> progress,CancellationToken ct,long expected);
     protected abstract void Move(string from,string to);
@@ -154,6 +155,20 @@ internal sealed class FtpRemote(LoginProfile p):RemoteConnection(p)
         try{await c.Connect(ct).ConfigureAwait(false);var hash=await c.GetChecksum(PathFor(path),FtpHashAlgorithm.SHA256,ct).ConfigureAwait(false);ct.ThrowIfCancellationRequested();if(!hash.IsValid||hash.Algorithm!=FtpHashAlgorithm.SHA256)throw new IOException(I18n.T(ServerHash.Unsupported));return ServerHash.Parse(hash.Value+"  -");}
         catch(Exception) when(!ct.IsCancellationRequested){throw new IOException(I18n.T(ServerHash.Unsupported));}
     }
+    internal override byte[] Preview(string remote,long expected,int limit,CancellationToken ct)
+    {
+        QuickLook.CheckLength(expected,limit);
+        CheckFolderPath(remote,false,ct);
+        return PreviewAsync(remote,expected,limit,ct).GetAwaiter().GetResult();
+    }
+    async Task<byte[]> PreviewAsync(string remote,long expected,int limit,CancellationToken ct)
+    {
+        using var c=AsyncClient(Config());await c.Connect(ct).ConfigureAwait(false);
+        using var output=new QuickLook.BoundedOutput(limit);
+        if(!await c.DownloadStream(output,PathFor(remote),token:ct).ConfigureAwait(false))throw new IOException("FTP preview failed");
+        ct.ThrowIfCancellationRequested();TransferBudget.ValidateLength(expected,output.Length);
+        return output.Bytes();
+    }
     sealed class InlineProgress(Action<long> callback):IProgress<FtpProgress>{public void Report(FtpProgress value)=>callback(value.TransferredBytes);}
     protected override void Upload(string local,string remote,Action<long> progress,CancellationToken ct)=>UploadAsync(local,remote,progress,ct).GetAwaiter().GetResult();
     async Task UploadAsync(string local,string remote,Action<long> progress,CancellationToken ct){using var c=AsyncClient(Config());await c.Connect(ct);var result=await c.UploadFile(local,PathFor(remote),FtpRemoteExists.Skip,false,FtpVerify.None,new InlineProgress(progress),ct);if(result!=FtpStatus.Success)throw new IOException(I18n.T("FTP 上傳未成功：")+result);}
@@ -204,6 +219,13 @@ internal sealed class SmbRemote:RemoteConnection
     internal override List<Entry> FolderEntries(string path,CancellationToken ct){CheckFolderPath(path,true,ct);return TransferBudget.BoundedList(new DirectoryInfo(PathFor(path)).EnumerateFileSystemInfos().Select(x=>{ct.ThrowIfCancellationRequested();if((x.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));return new Entry(x.Name,Join(path,x.Name),x is DirectoryInfo,x is FileInfo f?f.Length:0,x is FileInfo); })).ToList();}
     internal override void CreateFolder(string path,CancellationToken ct){ct.ThrowIfCancellationRequested();FolderTransfer.MakeLocalDirectory(PathFor(path));}
     protected override bool Exists(string path)=>File.Exists(PathFor(path))||Directory.Exists(PathFor(path));
+    internal override byte[] Preview(string remote,long expected,int limit,CancellationToken ct)
+    {
+        QuickLook.CheckLength(expected,limit);CheckFolderPath(remote,false,ct);
+        using var source=new FileStream(PathFor(remote),FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.Asynchronous|FileOptions.SequentialScan);
+        TransferBudget.ValidateLength(expected,source.Length);
+        return QuickLook.Read(source,source.Length,limit,ct);
+    }
     protected override void Upload(string local,string remote,Action<long> progress,CancellationToken ct){using var src=File.OpenRead(local);using var dst=new FileStream(PathFor(remote),FileMode.CreateNew,FileAccess.Write,FileShare.None);Copy(src,dst,progress,ct);}
     protected override FileStream Download(string remote,string local,Action<long> progress,CancellationToken ct,long expected){CheckFolderPath(remote,false,ct);using var src=new FileStream(PathFor(remote),FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.Asynchronous|FileOptions.SequentialScan);using var dst=new TransferBudget.Output(local,expected);Copy(src,dst,progress,ct);dst.Complete();return dst.DetachCompleted();}
     protected override void Move(string from,string to)=>File.Move(PathFor(from),PathFor(to),false);
@@ -356,6 +378,15 @@ internal sealed class DavRemote:RemoteConnection
             }
             BodySent?.Invoke();
         }
+    }
+    internal override byte[] Preview(string remote,long expected,int limit,CancellationToken ct)
+    {
+        QuickLook.CheckLength(expected,limit);CheckFolderPath(remote,false,ct);
+        using var r=Request("GET",Url(remote),null,ct);r.EnsureSuccessStatusCode();
+        if(r.StatusCode!=HttpStatusCode.OK)throw new IOException("Incomplete preview response");
+        if(r.Content.Headers.ContentLength is long length){TransferBudget.ValidateLength(expected,length);expected=length;}
+        using var src=r.Content.ReadAsStream(ct);
+        return QuickLook.Read(src,expected,limit,ct);
     }
     protected override void Upload(string local,string remote,Action<long> progress,CancellationToken ct){using var r=Request("PUT",Url(remote),new UploadContent(local,progress,ct,pacer),ct,q=>q.Headers.TryAddWithoutValidation("If-None-Match","*"));r.EnsureSuccessStatusCode();}
     protected override FileStream Download(string remote,string local,Action<long> progress,CancellationToken ct,long expected){using var r=Request("GET",Url(remote),null,ct);r.EnsureSuccessStatusCode();if(r.Content.Headers.ContentLength is long length){if(expected>=0&&length!=expected)throw new IOException(I18n.T("本機暫存檔大小不符。"));expected=length;}using var src=r.Content.ReadAsStream(ct);using var dst=new TransferBudget.Output(local,expected);Copy(src,dst,progress,ct);dst.Complete();return dst.DetachCompleted();}

@@ -75,7 +75,18 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'check-${{ matrix.rid }}'
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$out"
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
-          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}'
+          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}' -Subsystem Windows
+          $cli = Join-Path $out 'cli'
+          dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:CliBuild=true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$cli"
+          if ($LASTEXITCODE -ne 0) { throw "CLI publish failed: $LASTEXITCODE" }
+          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $cli 'MS-SFTP-cli.exe') -Architecture '${{ matrix.arch }}' -Subsystem Console
+
+      - name: CLI console smoke test
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $cli = Join-Path $env:RUNNER_TEMP 'check-${{ matrix.rid }}/cli/MS-SFTP-cli.exe'
+          ./scripts/Test-Cli.ps1 -Path $cli
 
   publish:
     name: Installer ${{ matrix.rid }}
@@ -107,7 +118,11 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'publish-${{ matrix.rid }}'
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$out"
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
-          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}'
+          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}' -Subsystem Windows
+          $cli = Join-Path $out 'cli'
+          dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:CliBuild=true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$cli"
+          if ($LASTEXITCODE -ne 0) { throw "CLI publish failed: $LASTEXITCODE" }
+          ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $cli 'MS-SFTP-cli.exe') -Architecture '${{ matrix.arch }}' -Subsystem Console
       - name: Install Inno Setup compiler
         shell: pwsh
         run: |

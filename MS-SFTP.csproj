@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <OutputType Condition="'$(CliBuild)' == 'true'">Exe</OutputType>
+    <DisableWinExeOutputInference Condition="'$(CliBuild)' == 'true'">true</DisableWinExeOutputInference>
+    <StartupObject Condition="'$(CliBuild)' != 'true'">MsSftp.Program</StartupObject>
+    <StartupObject Condition="'$(CliBuild)' == 'true'">MsSftp.CliProgram</StartupObject>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -8,11 +12,12 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <Nullable>enable</Nullable>
     <AssemblyName>MS-SFTP</AssemblyName>
+    <AssemblyName Condition="'$(CliBuild)' == 'true'">MS-SFTP-cli</AssemblyName>
     <RootNamespace>MsSftp</RootNamespace>
     <ApplicationIcon>Assets\MS-SFTP.ico</ApplicationIcon>
-    <Version>1.5.2.0</Version>
-    <AssemblyVersion>1.5.2.0</AssemblyVersion>
-    <FileVersion>1.5.2.0</FileVersion>
+    <Version>1.7.0.2</Version>
+    <AssemblyVersion>1.7.0.2</AssemblyVersion>
+    <FileVersion>1.7.0.2</FileVersion>
     <Product>MS SFTP</Product>
     <Description>Multi-stream file transfer client for Windows</Description>
     <NuGetAudit>true</NuGetAudit>
@@ -23,6 +28,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src/**/*.cs" />
+    <Compile Remove="src/Program.cs" Condition="'$(CliBuild)' == 'true'" />
     <InternalsVisibleTo Include="MS-SFTP.SecurityTests" />
   </ItemGroup>
   <ItemGroup>

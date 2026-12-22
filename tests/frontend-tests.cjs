@@ -32,6 +32,25 @@ for(const id of ['remoteUpload','download']){
 assert.ok(src.includes("send('pickUpload')"));
 assert.ok(src.includes("send('saveDownload'"));
 console.log('PASS remote transfer dialog toolbar');
+assert.match(html,/<button[^>]*id="downloadUrl"/);
+assert.ok(src.includes("send('downloadUrl')"));
+assert.ok(src.includes("$('downloadUrl').disabled=state.busy&&!state.directUrlActive"));
+assert.equal((html.match(/data-window="url"/g)||[]).length,1);
+for(const id of ['directUrl','directHash','directWorkers','directChunk','directResume','directVerify','directProxy','directStart','directCancel']){
+ assert.equal((html.match(new RegExp('id="'+id+'"','g'))||[]).length,1,id);
+ assert.ok(html.slice(html.indexOf('data-window="url"')).includes('id="'+id+'"'));
+}
+assert.ok(src.includes("send('directDownload'"));
+assert.ok(src.includes("state.directUrlActive&&state.cancellable"));
+console.log('PASS direct HTTP WebView window and busy guard');
+assert.match(html,/<select id="themeMode"/);
+const css=fs.readFileSync(path.join(base,'app.css'),'utf8');
+assert.ok(css.includes(':root[data-theme="dark"]'));
+assert.ok(css.includes('@media(forced-colors:active)'));
+assert.ok(!css.includes('@media(prefers-color-scheme:dark)'));
+assert.ok(src.includes("send('theme',{mode:"));
+assert.ok(src.includes("case 'theme':applyTheme(data)"));
+console.log('PASS host theme controls and explicit dark palette');
 
 assert.equal((html.match(/data-window="advanced"/g)||[]).length,1);
 const advancedHtml=html.slice(html.indexOf('data-window="advanced"'),html.indexOf('data-window="local"'));
@@ -48,7 +67,7 @@ console.log('PASS advanced settings placement and header launcher order');
 // Execute the actual pure functions from app.js in isolation (not a browser/WebView test).
 const extract=(start,end)=>src.slice(src.indexOf(start),src.indexOf(end));
 const ctx=vm.createContext({Intl,Date,assert,strings:catalog['zh-TW'],collator:new Intl.Collator('zh-TW',{numeric:true,sensitivity:'base'})});
-vm.runInContext(extract('function t(','function statusText(')+extract('function entryType(','function updateSortHeaders(')+extract('function visibleName(','function drawRows('),ctx);
+vm.runInContext(extract('function t(','function statusText(')+extract('function entryType(','function updateSortHeaders(')+extract('function visibleName(','function drawRows(')+extract('function replacePaneEntries(','function renderPane('),ctx);
 vm.runInContext(`
 const rows=[{name:'file10.txt',path:'/10',size:10,modified:'2026-01-02T00:00:00Z',regular:true},{name:'file2.txt',path:'/2',size:2,modified:'2026-01-01T00:00:00Z',regular:true},{name:'..',path:'/',directory:true,size:0},{name:'unknown',path:'/u',size:-1,regular:true}];
 assert.equal(sortedEntries(rows,'name',false)[1].name,'file2.txt');
@@ -83,3 +102,175 @@ for(const protocol of ['smb','ftp','ftps','http','https']){state.protocol=protoc
 state.protocol='sftp';state.connected=false;assert.equal(transferable({name:'folder',directory:true}),false);
 `,ctx);
 console.log('PASS folder selection policy');
+vm.runInContext(`
+state.busy=true;state.connected=true;
+const p={entries:[],selected:new Set(),anchor:null,sort:'name',descending:false};
+replacePaneEntries(p,'/',rows);
+selectPaneEntry(p,1,{});assert.deepEqual([...p.selected],['/2']);
+selectPaneEntry(p,2,{ctrlKey:true});assert.deepEqual([...p.selected],['/2','/10']);
+selectPaneEntry(p,3,{shiftKey:true});assert.deepEqual([...p.selected],['/10','/u']);
+replacePaneEntries(p,'/',rows.filter(e=>e.path!=='/10'));assert.deepEqual([...p.selected],['/u']);assert.equal(p.anchor,null);
+replacePaneEntries(p,'/other',rows);assert.equal(p.selected.size,0);
+state.busy=false;
+`,ctx);
+assert.match(src,/row.addEventListener\('click',ev=>\{row.focus.*selectPaneEntry/);
+assert.match(src,/row.addEventListener\('dragstart',ev=>\{if\(state.busy/);
+assert.match(src,/row.addEventListener\('dblclick',\(\)=>\{if\(!state.busy/);
+console.log('PASS selection during busy state, refresh retention, drag/navigation safeguards');
+
+
+// Run theme and URL bridge handlers from the actual embedded JS with a tiny
+// deterministic DOM substitute; this does not emulate Windows/WebView2.
+const uiNodes={};
+const makeNode=()=>({value:'',checked:false,disabled:false,textContent:'',checkValidity:()=>true});
+const uiCtx=vm.createContext({assert,document:{documentElement:{dataset:{}}},nativeWindow:'url',state:{busy:false,directUrlActive:false,cancellable:false},directHasProxy:true,t:k=>k,$:id=>uiNodes[id]??=(makeNode()),send:(action,args)=>messages.push({action,...args})});
+const messages=[];
+vm.runInContext(extract('function applyTheme(',"$('themeMode').onchange=")+extract('function updateDirect(){',"$('directStart').onclick="),uiCtx);
+vm.runInContext(`
+applyTheme({mode:'dark',dark:true,highContrast:false});
+assert.equal(document.documentElement.dataset.theme,'dark');assert.equal($('themeMode').value,'dark');
+applyTheme({mode:'light',dark:false,highContrast:false});
+assert.equal(document.documentElement.dataset.theme,'light');
+applyTheme({mode:'system',dark:true,highContrast:true});
+assert.equal(document.documentElement.dataset.theme,'contrast');
+applyTheme({mode:'invalid',dark:false,highContrast:false});
+assert.equal(document.documentElement.dataset.theme,'contrast');
+$('directUrl').value='https://example.org/file.zip';
+$('directWorkers').value='12';$('directChunk').value='16';
+$('directProxy').checked=true;startDirect();
+state.busy=true;state.directUrlActive=true;state.cancellable=true;updateDirect();startDirect();
+assert.equal($('directStart').disabled,true);assert.equal($('directCancel').disabled,false);
+state.directUrlActive=false;updateDirect();assert.equal($('directCancel').disabled,true);
+`,uiCtx);
+assert.equal(messages.length,1);
+assert.equal(messages[0].action,'directDownload');
+assert.equal(messages[0].workers,12);
+assert.equal(messages[0].proxy,true);
+console.log('PASS theme and direct URL bridge behaviour');
+
+// Quick Look: verify keyboard routing, exact selection, literal text, image URL gate, and clearing.
+assert.equal((html.match(/data-window="preview"/g)||[]).length,1);
+for(const side of ['local','remote']){
+ assert.match(html,new RegExp('id="'+side+'Preview"[^>]*aria-label="快速預覽 \\(Space\\)"'));
+}
+assert.match(html,/<pre id="previewText"[^>]*hidden/);
+assert.ok(src.includes("case 'preview':if(nativeWindow==='preview')renderPreview(data)"));
+const previewMessages=[];
+const previewCtx=vm.createContext({assert,messages:previewMessages,Map,Set});
+vm.runInContext(`
+const elements=new Map();
+const $=id=>{if(!elements.has(id))elements.set(id,{hidden:true,textContent:'',style:{},offsetWidth:802,offsetHeight:602,disabled:false,removeAttribute(k){delete this[k];},getAttribute(k){return this[k]??null;},pause(){this.paused=true;},load(){this.loads=(this.loads||0)+1;}});return elements.get(id);};
+const panes={local:{entries:[{name:'x.txt',path:'C:/x.txt',regular:true,directory:false}],selected:new Set(['C:/x.txt'])},remote:{entries:[],selected:new Set()}};
+const state={busy:false,connected:false};
+let nativeWindow='local',lastPreviewStatus='',previewZoom={kind:'',percent:100,width:0,height:0};
+const t=x=>x,fmt=x=>String(x);
+const send=(action,data={})=>messages.push({action,...data});
+`+src.slice(src.indexOf('function quickLookEntry('))+`
+const key=(target=null,extra={})=>({code:'Space',key:' ',target,preventDefault(){this.prevented=true;},...extra});
+let e=key();handleQuickLookKey(e);assert.ok(e.prevented);assert.equal(messages.length,1);assert.equal(messages[0].path,'C:/x.txt');
+handleQuickLookKey(key({closest:()=>true}));handleQuickLookKey(key(null,{repeat:true}));
+panes.local.selected.add('C:/other.txt');handleQuickLookKey(key());assert.equal(messages.length,1);
+panes.local.selected=new Set(['C:/x.txt']);state.busy=true;handleQuickLookKey(key());assert.equal(messages.length,1);
+state.busy=false;panes.local.entries[0].directory=true;handleQuickLookKey(key());assert.equal(messages.length,1);
+nativeWindow='preview';handleQuickLookKey(key());assert.equal(messages[1].action,'closePreview');
+handleQuickLookKey({key:'Escape',preventDefault(){}});assert.equal(messages[2].action,'closePreview');
+renderPreview({kind:'text',name:'<img>',text:'<script>alert(1)</script>',bytes:24});
+assert.equal($('previewText').textContent,'<script>alert(1)</script>');assert.equal($('previewName').textContent,'<img>');assert.equal($('previewText').hidden,false);
+assert.equal($('previewZoomBar').hidden,false);changePreviewZoom(1);assert.equal($('previewText').style.fontSize,'16.25px');
+let zoomKey=key(null,{ctrlKey:true,key:'0'});handleQuickLookKey(zoomKey);assert.equal(zoomKey.prevented,true);assert.equal($('previewText').style.fontSize,'13px');
+renderPreview({kind:'image',image:'https://attacker.invalid/x',bytes:1});assert.equal($('previewImage').hidden,true);assert.equal($('previewImage').src,undefined);assert.equal($('previewText').textContent,'');
+const token='a'.repeat(32);renderPreview({kind:'image',image:'https://ms-sftp.local/preview-image/'+token,bytes:1,width:1600,height:900});
+assert.equal($('previewImage').hidden,false);assert.ok($('previewImage').src.endsWith(token));
+assert.equal($('previewImage').style.width,'800px');assert.equal($('previewImage').style.height,'450px');
+changePreviewZoom(1);changePreviewZoom(1);assert.equal($('previewImage').style.width,'1200px');assert.equal($('previewImage').style.height,'675px');
+for(let i=0;i<20;i++)changePreviewZoom(1);
+assert.equal($('previewZoomValue').textContent,'400%');assert.equal($('previewZoomIn').disabled,true);
+changePreviewZoom(0);assert.equal($('previewImage').style.width,'800px');
+$('previewViewport').offsetWidth=402;applyPreviewZoom();assert.equal($('previewImage').style.width,'400px');$('previewViewport').offsetWidth=802;
+renderPreview({kind:'',status:''});assert.equal($('previewImage').src,undefined);assert.equal($('previewText').hidden,true);
+const media='https://ms-sftp.local/preview-media/'+token;
+renderPreview({kind:'audio',name:'sample.mp3',media,bytes:10});
+const audio=$('previewAudio'),video=$('previewVideo');
+assert.equal(audio.src,media);assert.equal(audio.hidden,false);assert.equal(video.hidden,true);assert.equal($('previewZoomBar').hidden,true);
+audio.currentSrc=media;audio.readyState=1;audio.onloadedmetadata();
+assert.equal(messages.at(-1).action,'mediaReady');assert.equal(messages.at(-1).url,media);
+const oldReady=audio.onloadedmetadata;
+renderPreview({kind:'video',media:'https://evil.invalid/video.mp4'});
+assert.equal(audio.src,undefined);assert.equal(audio.paused,true);assert.equal(video.hidden,true);
+const before=messages.length;oldReady();assert.equal(messages.length,before);
+renderPreview({kind:'video',media,bytes:20});assert.equal(video.src,media);assert.equal(video.hidden,false);
+video.currentSrc=media;video.readyState=1;video.videoWidth=8192;video.videoHeight=2160;
+video.onloadedmetadata();assert.equal(video.hidden,true);assert.equal(video.src,undefined);
+assert.equal($('previewStatus').textContent,'影片尺寸超過快速預覽限制。');
+renderPreview({kind:'video',media,bytes:20});video.currentSrc=media;video.readyState=1;video.videoWidth=1920;video.videoHeight=1080;video.onloadedmetadata();
+assert.equal(messages.at(-1).action,'mediaReady');
+const loads=video.loads;changePreviewZoom(1);assert.equal(video.src,media);assert.equal(video.loads,loads);assert.equal(video.style.width,'1000px');
+video.videoWidth=1280;video.videoHeight=720;video.onresize();assert.equal($('previewZoomValue').textContent,'125%');
+video.videoWidth=7680;video.videoHeight=4320;const staleResize=video.onresize;video.onresize();assert.equal(video.hidden,true);assert.equal(video.src,undefined);
+assert.equal(messages.at(-1).action,'mediaRejected');assert.equal(messages.at(-1).reason,'dimensions');assert.equal(video.onresize,null);
+const rejected=messages.length;staleResize();assert.equal(messages.length,rejected);
+renderPreview({kind:'video',media:'https://ms-sftp.local/preview-media/'+'b'.repeat(32),bytes:20});staleResize();assert.equal(video.hidden,false);assert.equal(messages.length,rejected);
+video.onerror();assert.equal($('previewZoomBar').hidden,true);assert.equal(video.hidden,true);assert.equal($('previewStatus').textContent,'此影音格式或編碼無法播放。');
+renderPreview({kind:'audio',media,bytes:20});renderPreview({kind:'',status:''});
+assert.equal(audio.hidden,true);assert.equal(audio.src,undefined);assert.equal(video.src,undefined);
+
+`,previewCtx);
+console.log('PASS Quick Look selection, shortcuts, literal rendering, token URL guard and content zoom');
+assert.match(html,/media-src 'self'/);
+assert.match(html,/<audio[^>]*id="previewAudio"[^>]*controls/);
+assert.match(html,/<video[^>]*id="previewVideo"[^>]*controls/);
+console.log('PASS media lifecycle, URL gate, metadata guard, decoder error and clearing');
+
+// Transfer view switching is presentation-only; all modes share live rows.
+const modeNames=['table','grid','lines','simple'];
+assert.deepEqual([...html.matchAll(/data-transfer-view="([^"]+)"/g)].map(m=>m[1]),modeNames);
+assert.match(html,/data-transfer-view="table"[^>]*aria-pressed="true"/);
+assert.match(html,/id="workerView" data-view="table"/);
+const viewButtons=modeNames.map(mode=>({dataset:{transferView:mode},setAttribute(k,v){this[k]=v;}}));
+const workerBody={rows:[],deleteRow(i){this.rows.splice(i,1);},insertRow(){const r={cells:[],insertCell(){this.cells.push({dataset:{},style:{setProperty(k,v){this[k]=v;}}});}};this.rows.push(r);return r;}};
+const workerView={dataset:{view:'table'},hidden:false};
+const viewCtx=vm.createContext({assert,document:{querySelectorAll:()=>viewButtons},$:id=>id==='workers'?workerBody:workerView,buttons:viewButtons,body:workerBody,view:workerView,t:k=>k,statusText:k=>k});
+vm.runInContext(extract('function setTransferView(','function renderStats(')+`
+setupTransferViews();
+renderWorkerRows([{id:1,speed:8,bytes:1048576,status:'active'},{id:2,speed:4,bytes:0,status:'waiting'}]);
+assert.equal(body.rows[0].cells[1].style['--worker-rate'],'100%');
+assert.equal(body.rows[1].cells[1].style['--worker-rate'],'50%');
+for(const button of buttons){
+ button.onclick();assert.equal(view.dataset.view,button.dataset.transferView);
+ assert.equal(view.hidden,button.dataset.transferView==='simple');
+ assert.equal(buttons.filter(b=>b['aria-pressed']==='true').length,1);
+ assert.equal(body.rows.length,2);
+}
+renderWorkerRows([{id:1,speed:0,bytes:2097152,status:'waiting'}]);
+assert.equal(body.rows.length,1);assert.equal(body.rows[0].cells[2].textContent,'2.00');
+assert.equal(body.rows[0].cells[1].style['--worker-rate'],'0%');
+buttons[0].onclick();assert.equal(view.hidden,false);assert.equal(body.rows[0].cells[2].textContent,'2.00');
+setTransferView('invalid');assert.equal(view.dataset.view,'table');
+`,viewCtx);
+console.log('PASS four mutually exclusive transfer views, live worker updates and stale-row removal');
+const controlNodes=new Map(['resetConnections','skipVerification','speed','progress','percent'].map(id=>[id,{disabled:true,textContent:''}]));
+const controlMessages=[];
+const controlCtx=vm.createContext({assert,$:id=>controlNodes.get(id),send:(action,data)=>controlMessages.push({action,...data}),messages:controlMessages,t:k=>k,statusText:k=>k,renderTraffic:()=>{},renderWorkerRows:()=>{}});
+vm.runInContext('let lastStats=null;'+extract('let skipArmed=null;','function setTransferView(')+extract('function renderStats(','bridge?.addEventListener')+`
+const packet=(controlId,canReset,canSkip)=>({controlId,canReset,canSkip,speed:0,percent:100,phase:'Validating',workers:[]});
+renderStats(packet('one',true,false));$('resetConnections').onclick();
+assert.equal(messages[0].controlId,'one');assert.equal($('resetConnections').disabled,true);
+renderStats(packet('one',false,true));$('skipVerification').onclick();
+assert.equal(messages.length,1);
+renderStats(packet('two',false,true));$('skipVerification').onclick();
+assert.equal(messages.length,1);$('skipVerification').onclick();
+assert.equal(messages[1].controlId,'two');assert.equal(messages[1].action,'skipVerification');
+clearTransferControls();$('skipVerification').onclick();assert.equal(messages.length,2);
+renderStats(packet(null,true,true));assert.equal($('resetConnections').disabled,true);assert.equal($('skipVerification').disabled,true);
+`,controlCtx);
+console.log('PASS transfer control identity, confirmation reset and unavailable control guards');
+
+const cancelCtx=vm.createContext({assert,messages:[]});
+vm.runInContext(`let state={cancellable:false};const send=(action,data)=>messages.push({action,...data});`+extract('function requestCancel(','function updateDirect(')+`
+requestCancel(false);assert.equal(messages.length,0);
+state={cancellable:true,cancelId:'first',directUrlActive:false};requestCancel(true);assert.equal(messages.length,0);
+requestCancel(false);assert.equal(messages[0].cancelId,'first');
+state={cancellable:true,cancelId:'next',directUrlActive:true};requestCancel(true);assert.equal(messages[1].cancelId,'next');
+state={cancellable:true,cancelId:null};requestCancel(false);assert.equal(messages.length,2);
+`,cancelCtx);
+console.log('PASS Cancel operation identity and direct URL guard');

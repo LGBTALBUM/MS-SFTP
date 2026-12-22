@@ -37,8 +37,10 @@ internal sealed partial class MainForm : GlassForm
     ServerSettings? settings;
     string localDir = "", remoteDir = "";
     List<Entry> locals = [], remotes = [];
-    bool busy, closing;
-    CancellationTokenSource? cancellation;
+    bool busy, closing, directUrlActive;
+    readonly CancellationScope cancellationScope=new();
+    CancellationTokenSource? cancellation { get=>cancellationScope.Source; set=>cancellationScope.Set(value); }
+    readonly WindowSnapManager windowSnap;
     TransferState? transfer;
     long[] previous = [];
     string[] lastStates = [];
@@ -51,15 +53,18 @@ internal sealed partial class MainForm : GlassForm
     public MainForm()
     {
         I18n.Load(dataDir);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.5.2.0";
+        windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
+            f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
+        windowSnap.Attach(this);
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.7.0.2";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
         ResizeBegin+=(_,_)=>{resizingConsole=true;consoleResizeStartHeight=Height;};
         ResizeEnd+=(_,_)=>{resizingConsole=false;if(Height!=consoleResizeStartHeight)autoFitConsole=false;FitConsole();};
         Shown += async (_, _) => await Initialize();
-        timer.Tick += (_, _) => { if (!nativeExportInProgress) { FlushLogs(); TickStats(); RefreshCache(); } };
-        FormClosing += (_, e) => { if (nativeExportInProgress) { e.Cancel=true; return; } if (busy) { e.Cancel = true; cancellation?.Cancel(); Log(I18n.T("正在等待目前操作結束；完成後可關閉視窗。"), "warn"); } else { closing=true; foreach(var w in windows.Values) w.Form.Close(); alternate?.Dispose(); dragCache?.Dispose(); timer.Stop(); } };
+        timer.Tick += (_, _) => { if (!nativeExportInProgress) { FlushLogs(); TickStats(); RefreshCache(); PollTheme(); } };
+        FormClosing += (_, e) => { if (nativeExportInProgress) { e.Cancel=true; return; } if (busy) { e.Cancel = true; cancellation?.Cancel(); Log(I18n.T("正在等待目前操作結束；完成後可關閉視窗。"), "warn"); } else { ClosePreview();closing=true; foreach(var w in windows.Values) w.Form.Close(); alternate?.Dispose(); dragCache?.Dispose(); timer.Stop(); } };
     }
     // CSS reports intrinsic content height, never viewport height. Only the
     // connection console may request this bounded, cosmetic resize.
@@ -97,16 +102,19 @@ internal sealed partial class MainForm : GlassForm
     string Page(string id) => Origin + "index.html?window=" + id;
     async Task InitView(WebView2 web, string id)
     {
+        web.DefaultBackgroundColor=AppTheme.Shell;
         await web.EnsureCoreWebView2Async(environment);
         var core=web.CoreWebView2;
-        EmbeddedWeb.Install(core,Page(id));
+        ApplyWebTheme(web);
+        EmbeddedWeb.Install(core,Page(id),id=="preview"?PreviewResource:null);
         core.Settings.AreDevToolsEnabled=false; core.Settings.AreHostObjectsAllowed=false; core.Settings.AreDefaultScriptDialogsEnabled=false;
         core.Settings.IsPasswordAutosaveEnabled=false; core.Settings.IsGeneralAutofillEnabled=false;
         core.NavigationStarting += (_,e)=> { if(e.Uri!=Page(id)) e.Cancel=true; };
         core.NewWindowRequested += (_,e)=>e.Handled=true; core.DownloadStarting += (_,e)=>e.Cancel=true;
         core.PermissionRequested += (_,e)=>e.State=CoreWebView2PermissionState.Deny;
         core.WebMessageReceived += (_,e)=>Receive(id,e);
-        web.AllowExternalDrop=true; core.Navigate(Page(id));
+        if(id=="preview"){core.Settings.AreDefaultContextMenusEnabled=false;core.Settings.IsZoomControlEnabled=false;core.IsMuted=true;}
+        web.AllowExternalDrop=id!="preview"; core.Navigate(Page(id));
     }
     void To(string id,string payload)
     {
@@ -122,10 +130,10 @@ internal sealed partial class MainForm : GlassForm
         if(type=="log") { logs.Add(payload); if(logs.Count>5000) logs.RemoveAt(0); }
         foreach(var id in readyWindows.ToArray()) if(CanReceive(id,type)) To(id,payload);
     }
-    static bool CanReceive(string id,string type)=>type switch {
+    static bool CanReceive(string id,string type)=>id=="preview"?type is "language" or "theme":type switch {
         "log"=>id=="logs", "job" or "stats"=>id=="transfer",
         "cache" or "windows" or "clearPassword" or "profile" or "forgot" or "keySelected"=>id=="connection",
-        "advanced" or "advancedStatus"=>id=="advanced", "clearSavedLogin"=>id=="connection", _=>true
+        "advanced" or "advancedStatus"=>id=="advanced", "urlOptions" or "urlProxy" or "urlNotice" or "urlAccepted"=>id=="url", "clearSavedLogin"=>id=="connection", _=>true
     };
     int queuedLogs,droppedLogs;
     void EnqueueLog(string message,string level)
@@ -160,28 +168,28 @@ internal sealed partial class MainForm : GlassForm
         }
         finally {drainingLogs=false;}
     }
-    void State(){Send("state",new {busy,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
+    void State(){Send("state",new {busy,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,cancelId=cancellationScope.Id,directUrlActive,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
     void PublishWindows()=>Send("windows",windows.ToDictionary(x=>x.Key,x=>x.Value.Form.Visible));
     async Task Toggle(string id)
     {
-        if(id is not ("local" or "remote" or "transfer" or "logs" or "advanced")) return;
-        if(windows.TryGetValue(id,out var existing)) { if(existing.Form.Visible) existing.Form.Hide(); else {existing.Form.Show(); if(existing.Form.WindowState==FormWindowState.Minimized) existing.Form.WindowState=FormWindowState.Normal; existing.Form.Activate();if(id=="advanced")PublishAdvanced();} PublishWindows(); return; }
-        var title=id switch {"local"=>I18n.T("本機 Local"),"remote"=>I18n.T("遠端 Remote"),"transfer"=>I18n.T("傳輸狀態 Transfer"),"advanced"=>I18n.T("進階設定"),_=>I18n.T("狀態記錄 Session Log")};
-        var f=new GlassForm {Text="MS SFTP · "+title, Width=id=="logs"?750:650, Height=id=="logs"?350:500,MinimumSize=new Size(330,220),StartPosition=FormStartPosition.WindowsDefaultLocation,ShowInTaskbar=true};
-        f.Icon=AppIcon;
-        var web=new WebView2 {Dock=DockStyle.Fill,TabIndex=0}; f.Controls.Add(web); f.ActiveControl=web;
+        if(id is not ("local" or "remote" or "transfer" or "logs" or "advanced" or "url" or "preview")||(id=="url"&&busy&&!directUrlActive)) return;
+        if(windows.TryGetValue(id,out var existing)) { if(existing.Form.Visible) existing.Form.Hide(); else {existing.Form.Show(); if(existing.Form.WindowState==FormWindowState.Minimized) existing.Form.WindowState=FormWindowState.Normal; existing.Form.Activate();if(id=="advanced")PublishAdvanced();if(id=="url"&&!directUrlActive)PublishUrlOptions();if(id=="preview")PublishPreview();} PublishWindows(); return; }
+        var title=id switch {"local"=>I18n.T("本機 Local"),"remote"=>I18n.T("遠端 Remote"),"transfer"=>I18n.T("傳輸狀態 Transfer"),"advanced"=>I18n.T("進階設定"),"url"=>I18n.T("從 URL 下載"),"preview"=>I18n.T("快速預覽"),_=>I18n.T("狀態記錄 Session Log")};
+        var f=new GlassForm {Text="MS SFTP · "+title, Width=id=="preview"?840:id=="logs"?750:650, Height=id=="preview"?620:id=="logs"?350:id=="url"?365:500,MinimumSize=new Size(330,220),StartPosition=FormStartPosition.WindowsDefaultLocation,ShowInTaskbar=true};
+        f.Icon=AppIcon;windowSnap.Attach(f);
+        var web=new WebView2 {Dock=DockStyle.Fill,TabIndex=0,DefaultBackgroundColor=AppTheme.Shell}; f.Controls.Add(web); f.ActiveControl=web;
         // An actual WinForms OLE drop target, independent of the WebView2 renderer.
         if(id is "local" or "remote") AddNativeDropTarget(f,id);
         if(id is "local" or "remote") AddExportBar(f,id);
         windows[id]=(f,web); UpdateExportControls();
-        f.FormClosing+=(_,e)=>{if(!closing){e.Cancel=true;f.Hide();PublishWindows();}};
+        f.FormClosing+=(_,e)=>{if(!closing){e.Cancel=true;if(id=="preview")ClosePreview(true);else{f.Hide();PublishWindows();}}};
         f.Show(); PublishWindows();
         try {await InitView(web,id);} catch {readyWindows.Remove(id);windows.Remove(id);f.Dispose();PublishWindows();throw;}
     }
     void AddNativeDropTarget(Form form,string side)
     {
         var strip=new Label { Dock=DockStyle.Bottom, Height=38, TextAlign=ContentAlignment.MiddleCenter,
-            BackColor=Color.FromArgb(255,239,247), ForeColor=Color.FromArgb(125,85,112),
+            BackColor=AppTheme.Strip, ForeColor=AppTheme.Ink,
             Text=side=="remote"?I18n.T("原生拖放區 · 拖入上傳 / Shift 確認移動"):I18n.T("原生拖放區 · 拖入遠端檔案 / 保留來源"), AllowDrop=true };
         form.Controls.Add(strip); strip.SendToBack(); dropStrips[side]=strip;
         void Preview(DragEventArgs e)
@@ -190,11 +198,12 @@ internal sealed partial class MainForm : GlassForm
                 (!nativeExportInProgress && side=="remote" && Connected&&!busy&&e.Data?.GetDataPresent(DataFormats.FileDrop)==true));
             // Never ask Explorer to delete its files. The backend owns all deletion.
             e.Effect=allowed?DragDropEffects.Copy:DragDropEffects.None;
-            strip.BackColor=allowed?Color.FromArgb(248,199,224):Color.FromArgb(255,239,247);
+            strip.BackColor=allowed?AppTheme.DropSurface:AppTheme.Strip;
+            strip.ForeColor=allowed&&AppTheme.Current.HighContrast?SystemColors.HighlightText:AppTheme.Ink;
             strip.Text=allowed?((e.KeyState&4)!=0?I18n.T("放開以確認安全移動或複製"):I18n.T("放開以複製")):(side=="remote"?I18n.T("原生拖放區 · 拖入上傳 / Shift 確認移動"):I18n.T("原生拖放區 · 拖入遠端檔案 / 保留來源"));
         }
         strip.DragEnter+=(_,e)=>Preview(e); strip.DragOver+=(_,e)=>Preview(e);
-        void Reset(){strip.BackColor=Color.FromArgb(255,239,247);strip.Text=(side=="remote"?I18n.T("原生拖放區 · 拖入上傳 / Shift 確認移動"):I18n.T("原生拖放區 · 拖入遠端檔案 / 保留來源"));}
+        void Reset(){strip.BackColor=AppTheme.Strip;strip.ForeColor=AppTheme.Ink;strip.Text=(side=="remote"?I18n.T("原生拖放區 · 拖入上傳 / Shift 確認移動"):I18n.T("原生拖放區 · 拖入遠端檔案 / 保留來源"));}
         strip.DragLeave+=(_,_)=>Reset();
         strip.DragDrop+=(_,e)=>{
             Preview(e); Reset(); if(e.Effect!=DragDropEffects.Copy)return;
@@ -222,12 +231,15 @@ internal sealed partial class MainForm : GlassForm
     void Replay(string id)
     {
         To(id,Pack("language",I18n.Payload()));
+        To(id,Pack("theme",AppTheme.Payload()));
+        if(id=="preview"){PublishPreview();return;}
         To(id,Pack("init",new {dragToken=(id is "local" or "remote")?dragToken:"",options=currentOptions}));
         foreach(var (type,value) in snapshots) if(CanReceive(id,type))To(id,value);
         if(id is "local" or "remote"){bool local=id=="local";To(id,PackPane(local));}
         if(id=="logs") foreach(var line in logs) To(id,line);
         if(id=="connection") RestoreLogin(true);
         if(id=="advanced")PublishAdvanced();
+        if(id=="url")PublishUrlOptions();
     }
     void PublishAdvanced()
     {
@@ -280,6 +292,7 @@ internal sealed partial class MainForm : GlassForm
         }
         currentOptions=options;
         PublishAdvanced();
+        To("url",Pack("urlProxy",new {hasProxy=advanced.ProxyKind!="direct"}));
         To("advanced",Pack("advancedStatus",new {message=I18n.T("已套用")}));
     }
     void SetBusy(bool value) { busy = value; State(); }
@@ -287,11 +300,13 @@ internal sealed partial class MainForm : GlassForm
     static int Int(JsonElement e, string name, int min, int max) { var n = e.GetProperty(name).GetInt32(); if (n < min || n > max) throw new ArgumentException($"{name}: {min}–{max}"); return n; }
     static Options ReadOptions(JsonElement e) => new(Int(e,"up",1,64), Int(e,"down",1,64), Int(e,"chunk",1,256), e.GetProperty("verify").GetBoolean(),e.TryGetProperty("adaptive",out var a)&&a.GetBoolean(),e.TryGetProperty("serverHash",out var h)&&h.GetBoolean(),e.TryGetProperty("resume",out var r)&&r.GetBoolean(),e.TryGetProperty("pack",out var p)&&p.GetBoolean());
     internal static bool AllowedAction(string id,string action)=>action=="ready"||(id switch {
-        "connection"=>action is "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "forget" or "layout",
+        "connection"=>action is "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "forget" or "layout" or "downloadUrl" or "theme",
         "advanced"=>action is "advancedApply" or "advancedReset",
-        "local"=>action is "manage" or "local" or "selection" or "nativeDrag" or "upload" or "download",
-        "remote"=>action is "manage" or "remote" or "selection" or "nativeDrag" or "upload" or "download" or "pickUpload" or "saveDownload" or "externalDrop" or "dropError",
-        "transfer"=>action=="cancel", _=>false
+        "url"=>action is "directDownload" or "cancel",
+        "local"=>action is "manage" or "local" or "selection" or "nativeDrag" or "upload" or "download" or "preview",
+        "remote"=>action is "manage" or "remote" or "selection" or "nativeDrag" or "upload" or "download" or "pickUpload" or "saveDownload" or "externalDrop" or "dropError" or "preview",
+        "preview"=>action is "closePreview" or "mediaReady" or "mediaRejected",
+        "transfer"=>action is "cancel" or "resetConnections" or "skipVerification", _=>false
     });
     async void Receive(string id, CoreWebView2WebMessageReceivedEventArgs args)
     {
@@ -305,7 +320,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.5.2.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.7.0.2 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
                 return;
@@ -314,17 +329,27 @@ internal sealed partial class MainForm : GlassForm
                 if(readyWindows.Contains(id)&&e.TryGetProperty("height",out var h)&&h.ValueKind==JsonValueKind.Number&&h.TryGetInt32(out int height)&&height is >= 1 and <= 4096){consoleContentHeight=height;FitConsole();}
                 return;
             }
+            if(action=="theme" && id=="connection"){
+                try{AppTheme.Set(dataDir,Str(e,"mode"));ApplyTheme();}
+                catch(Exception){Log(I18n.T("無法儲存主題設定。"),"error");To(id,Pack("theme",AppTheme.Payload()));}
+                return;
+            }
             if(action=="language" && id=="connection") {
                 if(busy) {To(id,Pack("language",I18n.Payload()));return;}
                 try { I18n.Set(dataDir,Str(e,"locale")); }
                 catch(Exception ex) { Log(I18n.T("無法儲存語言設定：")+ex.Message,"error");To(id,Pack("language",I18n.Payload()));return; }
-                RefreshCaptionLanguage();foreach(var (key,w) in windows){w.Form.Text="MS SFTP · "+I18n.T(key switch {"local"=>"本機 Local","remote"=>"遠端 Remote","transfer"=>"傳輸狀態 Transfer","advanced"=>"進階設定",_=>"狀態記錄 Session Log"});if(w.Form is GlassForm shell)shell.RefreshCaptionLanguage();}
+                RefreshCaptionLanguage();foreach(var (key,w) in windows){w.Form.Text="MS SFTP · "+I18n.T(key switch {"local"=>"本機 Local","remote"=>"遠端 Remote","transfer"=>"傳輸狀態 Transfer","advanced"=>"進階設定","url"=>"從 URL 下載","preview"=>"快速預覽",_=>"狀態記錄 Session Log"});if(w.Form is GlassForm shell)shell.RefreshCaptionLanguage();}
                 foreach(var (key,label) in dropStrips) label.Text=I18n.T(key=="remote"?"原生拖放區 · 拖入上傳 / Shift 確認移動":"原生拖放區 · 拖入遠端檔案 / 保留來源");
                 UpdateExportControls(); Send("language",I18n.Payload());Log(I18n.T("語言已變更。"));return;
             }
             if(action=="selection" && id is ("local" or "remote")){SetSelection(id,e);return;}
             if(action=="nativeDrag" && id is ("local" or "remote")){RequestRowDrag(id,e);return;}
-            if(action=="toggle" && id=="connection") {await Toggle(Str(e,"window"));return;}
+            if(action=="closePreview"&&id=="preview"){ClosePreview(true);return;}
+            if(action=="mediaReady"&&id=="preview"){MediaReady(e);return;}
+            if(action=="mediaRejected"&&id=="preview"){MediaRejected(e);return;}
+            if(action=="preview"&&id is ("local" or "remote")){await RequestPreview(id,e);return;}
+            if(action=="toggle" && id=="connection") {string window=Str(e,"window");if(window!="preview")await Toggle(window);return;}
+            if(action=="downloadUrl" && id=="connection"){if(!busy||directUrlActive)await Toggle("url");return;}
             if(action=="chooseKey" && id=="connection" && !busy && !Connected){
                 using var picker=new OpenFileDialog{Title=I18n.T("選擇 SSH 私鑰"),CheckFileExists=true,Multiselect=false,RestoreDirectory=true};
                 if(picker.ShowDialog(this)==DialogResult.OK)To(id,Pack("keySelected",new {path=picker.FileName}));
@@ -336,7 +361,25 @@ internal sealed partial class MainForm : GlassForm
                 return;
             }
             if(action=="forget" && id=="connection" && !busy && !Connected) {CredentialStore.Forget(dataDir);advanced=advanced with {ProxyPassword=""};PublishAdvanced();To(id,Pack("forgot",new{}));Log(I18n.T("已移除儲存的登入資料。"));return;}
-            if (action == "cancel") { cancellation?.Cancel(); State(); Log(I18n.T("取消已要求，等待目前 I/O 結束。"), "warn"); return; }
+            if(id=="transfer" && action is ("resetConnections" or "skipVerification")){
+                if(transfer is {} current && cancellation is {IsCancellationRequested:false}
+                    && e.TryGetProperty("controlId",out var controlId) && controlId.ValueKind==JsonValueKind.String){
+                    string token=controlId.GetString()??"";
+                    if(action=="resetConnections"&&current.TryRequestReset(token))
+                        Log(I18n.T("已要求重建目前 SFTP 資料連線。"),"info");
+                    if(action=="skipVerification"&&current.TryRequestSkip(token))
+                        Log(I18n.T("已要求跳過 SHA-256 驗證。"),"warn");
+                    TickStats();
+                }
+                return;
+            }
+            if (action == "cancel") {
+                if(id=="url"&&!directUrlActive)return;
+                if(e.TryGetProperty("cancelId",out var cancelId)&&cancelId.ValueKind==JsonValueKind.String&&cancellationScope.TryCancel(cancelId.GetString())){
+                    State();Log(I18n.T("取消已要求，等待目前 I/O 結束。"),"warn");
+                }
+                return;
+            }
             if(action=="dropError"&&id=="remote"){Log(I18n.T("WebView2 拖放失敗：")+Str(e,"message")+I18n.T("；可改拖至遠端窗口底部的原生拖放區。"),"warn");return;}
             if (busy) {if(action is "externalDrop" or "upload" or "download")Log(I18n.T("目前有傳輸任務，未接受拖放。"),"warn");return;}
             if(action=="advancedReset" && id=="advanced"){PublishAdvanced();return;}
@@ -346,6 +389,7 @@ internal sealed partial class MainForm : GlassForm
                 case "connect": if (!Connected && id=="connection") await ConnectServer(e); break;
                 case "disconnect": remoteClipboard=null; ClearExportSelection("remote"); settings = null; alternate?.Dispose(); alternate=null; remotes.Clear(); remoteDir = ""; PublishPane(false); State(); RestoreLogin(); Log(I18n.T("已中斷連線")); break;
                 case "manage": await ManageFiles(id,e); break;
+                case "directDownload": await DownloadUrl(e); break;
                 case "pickUpload": await PickRemoteUpload(); break;
                 case "saveDownload": await SaveRemoteDownload(e); break;
                 case "local": LoadLocal(Str(e,"path")); break;
@@ -377,7 +421,7 @@ internal sealed partial class MainForm : GlassForm
             if(e.Name.Length>1024||e.Path.Length>4096||(chars+=e.Name.Length+e.Path.Length)>1024*1024)
                 throw new IOException("File pane text limit");
     }
-    void PublishPane(bool local) => To(local?"local":"remote",PackPane(local));
+    void PublishPane(bool local) { if(previewOpen)ClosePreview();To(local?"local":"remote",PackPane(local)); }
     string PackPane(bool local)
     {
         string side=local?"local":"remote";
@@ -559,7 +603,8 @@ internal sealed partial class MainForm : GlassForm
                         i+=count-1;continue;
                     }
                 }
-                var st=new TransferState(job.Directory?1:s!=null?(up?opt.Up:opt.Down):1,up); transfer=st; previous=new long[st.Workers.Length]; lastStates=new string[st.Workers.Length]; lastTick=Stopwatch.GetTimestamp(); lastPhase="";
+                var st=new TransferState(job.Directory?1:s!=null?(up?opt.Up:opt.Down):1,up);
+                st.AllowControls=s!=null&&!job.Directory&&job.Packed==null;st.AllowSkip=st.AllowControls&&s?.Multi==false&&!move&&!export&&!opt.Resume; transfer=st; previous=new long[st.Workers.Length]; lastStates=new string[st.Workers.Length]; lastTick=Stopwatch.GetTimestamp(); lastPhase="";
                 Send("job",new { index=i+1,count=jobs.Count,name=Path.GetFileName(job.Local),up });
                 Log($"[{i+1}/{jobs.Count}] {(up?"↑":"↓")} {job.Local} ↔ {job.Remote}");
                 try
@@ -581,14 +626,14 @@ internal sealed partial class MainForm : GlassForm
                             st.SetPhase(TransferPhase.SourceDeleted);
                         }
                     });
-                    Log((move?I18n.T("移動完成，已刪除來源："):I18n.T("完成："))+Path.GetFileName(job.Local),"ok");
+                    Log((move?I18n.T("移動完成，已刪除來源："):st.VerificationSkipped?I18n.T("完成（已跳過 SHA-256）："):I18n.T("完成："))+Path.GetFileName(job.Local),st.VerificationSkipped?"warn":"ok");
                 }
                 catch (OperationCanceledException) when(!cts.IsCancellationRequested) { throw new IOException(I18n.T("檔案傳輸逾時或 I/O 已取消，來源保留。")); }
                 catch (OperationCanceledException) { throw; }
                 catch (HostKeyException) { throw; }
                 catch (Exception ex) when (cts.IsCancellationRequested) { throw new OperationCanceledException(I18n.T("傳輸已取消。"),ex,cts.Token); }
                 catch (Exception ex) { if(move)st.SetPhase(TransferPhase.MoveIncomplete); Log((move?I18n.T("移動未完成（已提交的目的檔不會回滾）："):I18n.T("傳輸失敗："))+ex.Message,"error"); throw; }
-                finally { TickStats(); FinishTraffic(st); transfer=null; }
+                finally { st.DisableControls(); TickStats(); FinishTraffic(st); transfer=null; }
             }
             Log(I18n.T("佇列完成。"),"ok"); success=true;
         }
@@ -703,6 +748,6 @@ internal sealed partial class MainForm : GlassForm
         if(lastPhase!=snapshot.Phase.Label) { lastPhase=snapshot.Phase.Label; Log(I18n.Status(snapshot.Phase.Label)); }
         double percent=total==0 ? (snapshot.Phase.Phase is TransferPhase.Completed or TransferPhase.SourceDeleted ? 100 : 0) : Math.Clamp((done+(double)flight)/total*100,0,100);
         var traffic=TrafficSnapshot.From(s);
-        Send("stats",new { workers,speed,percent,total,done,phase=snapshot.Phase.Label, traffic=new { upload=traffic.Upload,download=traffic.Download,verification=traffic.Verification,retries=traffic.Retries,retryBytes=snapshot.RetryPayloadBytes,sessionUp=sessionUp+traffic.Upload,sessionDown=sessionDown+traffic.Download,sessionVerify=sessionVerify+traffic.Verification } });
+        Send("stats",new { controlId=s.ControlId,canReset=cancellation is {IsCancellationRequested:false}&&s.CanReset,canSkip=cancellation is {IsCancellationRequested:false}&&s.CanSkip, workers,speed,percent,total,done,phase=snapshot.Phase.Label, traffic=new { upload=traffic.Upload,download=traffic.Download,verification=traffic.Verification,retries=traffic.Retries,retryBytes=snapshot.RetryPayloadBytes,sessionUp=sessionUp+traffic.Upload,sessionDown=sessionDown+traffic.Download,sessionVerify=sessionVerify+traffic.Verification } });
     }
 }

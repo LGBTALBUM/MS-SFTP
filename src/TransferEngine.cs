@@ -5,6 +5,8 @@ namespace MsSftp;
 
 internal static partial class TransferEngine
 {
+    sealed class ManualConnectionReset : Exception { }
+
     public static string JoinRemote(string parent, string name) => parent.TrimEnd('/') + "/" + name;
 
     // One independent SSH transport per worker. No bind, WAN selection or SSH multiplexing.
@@ -90,9 +92,15 @@ internal static partial class TransferEngine
             int maxWorkers=(int)Math.Min(chunkCount,state.Workers.Length);
             var policy=new AdaptivePolicy(maxWorkers,adaptive);
             if(adaptive&&maxWorkers>0)TransferRecovery.ReportLimit(state,0,policy.Limit);
+            int sampledGeneration=state.ResetGeneration;
             long sampleBytes=Interlocked.Read(ref state.Completed);var sampleTime=System.Diagnostics.Stopwatch.StartNew();
             void Sample(bool failed=false){
                 long bytes=Interlocked.Read(ref state.Completed)+state.Workers.Sum(w=>Interlocked.Read(ref w.InFlight));double seconds=sampleTime.Elapsed.TotalSeconds;
+                if(sampledGeneration!=state.ResetGeneration){
+                    sampledGeneration=state.ResetGeneration;int priorLimit=policy.Limit;policy.Rebaseline();TransferRecovery.ReportLimit(state,priorLimit,policy.Limit);sampleBytes=bytes;sampleTime.Restart();
+                    if(!failed)return;
+                    seconds=0;
+                }
                 if(!failed&&seconds<5)return;
                 int old=policy.Limit;policy.Observe(bytes-sampleBytes,seconds,failed);sampleBytes=bytes;sampleTime.Restart();
                 TransferRecovery.ReportLimit(state,old,policy.Limit);
@@ -100,6 +108,7 @@ internal static partial class TransferEngine
             var handle = localHandle.SafeFileHandle;
             var tasks = state.Workers.Take(maxWorkers).Select(worker => Task.Run(async () =>
             {
+                int generation=state.ResetGeneration;
                 SftpClient? client = null;
                 Stream? stream = null;
                 byte[] buffer = new byte[256 * 1024];
@@ -115,6 +124,9 @@ internal static partial class TransferEngine
                     while (true)
                     {
                         ct.ThrowIfCancellationRequested();
+                        // Only the owning worker closes its connection, after current I/O returns.
+                        int requestedGeneration=state.ResetGeneration;
+                        if(generation!=requestedGeneration){Reset(discard:true);generation=requestedGeneration;}
                         (long Index,int Attempt) item=default;bool got=false, done=false;
                         lock(gate){Sample();done=work.Done;if(!done&&worker.Id<=policy.Limit)got=work.TryTake(out item);}
                         if(done)break;
@@ -148,6 +160,7 @@ internal static partial class TransferEngine
                                 while (moved < length)
                                 {
                                     ct.ThrowIfCancellationRequested();
+                                    if(generation!=state.ResetGeneration)throw new ManualConnectionReset();
                                     int count = (int)Math.Min(buffer.Length, length - moved);
                                     int n;
                                     if (upload)
@@ -175,6 +188,12 @@ internal static partial class TransferEngine
                                     Interlocked.Exchange(ref worker.InFlight,0);
                                     work.Complete();Sample();
                                 }
+                            }
+                            catch (ManualConnectionReset)
+                            {
+                                Reset(discard:true);generation=state.ResetGeneration;
+                                Interlocked.Exchange(ref worker.InFlight,0);
+                                lock(gate){work.Requeue(item);}
                             }
                             catch (Exception ex) when (TransferRecovery.CanRetry(ex, item.Attempt, ct))
                             {
@@ -223,11 +242,26 @@ internal static partial class TransferEngine
             if (verify)
             {
                 state.SetPhase(serverHash ? TransferPhase.ServerVerification : TransferPhase.ReadbackVerification);
-                localHandle.Position = 0;
-                byte[] a = Hash(localHandle, size, ct);
-                if(!serverHash)state.Report(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size), TransferEventKind.Verification);
-                byte[] b = serverHash?ServerHash.Sftp(settings,upload?temp:remote,ct):HashRemoteParallel(settings,control,upload?temp:remote,size,verifyWorkers,state,ct);
-                if (!a.AsSpan().SequenceEqual(b)) {resume?.Reset();throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));}
+                // Mandatory verification cannot be skipped, including two-endpoint
+                // transfers and recovered downloads. Upload preflight is outside this scope.
+                bool optional=state.AllowSkip && !settings.Multi && lockedSource==null && !resumeDownload && !archiveVerifiedByHelper && slot==null;
+                state.BeginOptionalVerification(optional);
+                using var verificationStop=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                await using var watch=optional?new System.Threading.Timer(_=>{if(state.SkipRequested)verificationStop.Cancel();},null,0,100):null;
+                try {
+                    var vct=verificationStop.Token;
+                    localHandle.Position = 0;
+                    byte[] a = Hash(localHandle, size, vct);
+                    if(!serverHash)state.Report(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size), TransferEventKind.Verification);
+                    byte[] b = serverHash?ServerHash.Sftp(settings,upload?temp:remote,vct):HashRemoteParallel(settings,control,upload?temp:remote,size,verifyWorkers,state,vct);
+                    // A known digest mismatch must never be converted to a skip.
+                    if (!a.AsSpan().SequenceEqual(b)) {resume?.Reset();throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));}
+                }
+                catch(OperationCanceledException) when(optional&&state.SkipRequested&&verificationStop.IsCancellationRequested&&!ct.IsCancellationRequested){
+                    state.MarkVerificationSkipped();
+                    state.Report(I18n.T("使用者跳過 SHA-256 驗證；完整性未經驗證。"),TransferEventKind.Verification);
+                }
+                finally { state.EndOptionalVerification(); }
                 if(!upload){var latest=control.GetAttributes(remote);if(!latest.IsRegularFile||latest.Size!=size||latest.LastWriteTimeUtc!=sourceTime){resume?.Reset();throw new IOException(I18n.T("遠端來源檔案在傳輸時變動。"));}}
             }
             ct.ThrowIfCancellationRequested();
@@ -267,10 +301,10 @@ internal static partial class TransferEngine
         finally
         {
             if(commit.Uncertain)CommitBoundary.ReportUncertain(state, upload?remote:local, temp);
-            if(markerCreated)try{control.DeleteFile(marker!);}catch{state.Report(I18n.F("Endpoint probe may remain: {0}",marker??"" ));}
+            if(markerCreated)try{control.DeleteFile(marker!);}catch{state.Report(I18n.F("Endpoint probe may remain: {0}",marker??"" ),TransferEventKind.Cleanup);}
             if(resume!=null){
                 resume.Dispose();
-                if(!committed)state.Report(I18n.F("續傳暫存已保留：{0}",temp));
+                if(!committed)state.Report(I18n.F("續傳暫存已保留：{0}",temp),TransferEventKind.Cleanup);
             }
             bool removedLocal=false;
             if(created&&!committed&&!commit.Started&&resume==null&&!upload&&localHandle!=null){

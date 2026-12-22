@@ -5,6 +5,7 @@ internal static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
+        AppTheme.Load(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MS-SFTP"));
         Application.Run(new MainForm());
     }
 }

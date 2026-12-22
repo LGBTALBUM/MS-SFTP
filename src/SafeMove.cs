@@ -27,15 +27,16 @@ internal static class SafeMove
         if(!GetFileInformationByHandle(handle,out var info))throw new Win32Exception(Marshal.GetLastWin32Error());
         return new(info.Volume,((ulong)info.IndexHigh<<32)|info.IndexLow,((long)info.SizeHigh<<32)|info.SizeLow,Time(info.Write),Time(info.Creation));
     }
-    internal static SafeFileHandle OpenManagement(string path,bool directory,bool destructive)
+    internal static SafeFileHandle OpenManagement(string path,bool directory,bool destructive,bool readData=false)
     {
+        if(readData&&(directory||destructive))throw new ArgumentException("Read-only file handle required");
         FolderTransfer.CheckLocal(path,directory);
         string full=Path.GetFullPath(path),root=Path.GetPathRoot(full)??"";
         if(root.Length!=3||new DriveInfo(root).DriveType!=DriveType.Fixed||full[3..].Contains(':'))
             throw new IOException("Stable file identity requires a local fixed disk");
         // Open the actual object without following a final-component reparse point.
         // No sharing for write or delete; pin the object for the operation.
-        var h=Open(full,0x80u|(destructive?0x10000u:0u),1,IntPtr.Zero,3,0x02200000u,IntPtr.Zero);
+        var h=Open(full,0x80u|(destructive?0x10000u:0u)|(readData?0x80000000u:0u),1,IntPtr.Zero,3,0x02200000u,IntPtr.Zero);
         if(h.IsInvalid){int error=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(error);}
         try{
             if(!GetFileInformationByHandle(h,out var info))throw new Win32Exception(Marshal.GetLastWin32Error());

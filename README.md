@@ -4,11 +4,21 @@
 
 MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸，以及 SMB、FTP／FTPS 和 WebDAV。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
 
-目前原始碼版本為 **1.5.2.0**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/LGBTALBUM/MS-SFTP/releases)。
+目前原始碼版本為 **1.7.0.2**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/LGBTALBUM/MS-SFTP/releases)。
+
+- 視窗吸附：將標題列拖到另一個 MS-SFTP 視窗或已吸附組合外側邊緣，放開滑鼠後自動排列；按住 Alt 放開可略過吸附。拖離組合時恢復吸附前的尺寸；3 窗組合可由第四窗補成 2 × 2 格子。
 
 ## 功能
 
+- 傳輸顯示：表格（預設）、格子、線條、簡潔四種模式，傳輸中可即時切換；本機與遠端仍可選取／排序目前資料夾內的檔案。
+- Quick Look：本機／遠端單檔選取後按 Space 或眼睛圖示，預覽靜態圖片、純文字、音訊與影片；圖片／影片可縮放（25–400%），文字可調整字級（50–300%），Space / Esc 關閉。見 [快速預覽](docs/QUICK-LOOK-1.6.3.md) 與 [影音預覽](docs/QUICK-LOOK-MEDIA-1.6.4.md)。
+
+- 獨立命令列工具 MS-SFTP-cli.exe：HTTP(S) 下載、SFTP get/put/ls、多連線、自動化 JSON 及完整 `--help` / `-h`。見 [CLI 使用方法](docs/CLI-1.6.2.md)。
+
+- 全域淺色／深色／跟隨系統主題，所有內建視窗同步。
+
 - SFTP 單檔多 TCP、區塊重試、自適應連線及小檔案共享佇列。
+- HTTP(S) Direct Download：獨立 WebView2 URL 視窗，不需登入，支援強 ETag 驗證的 Range 多流及續傳；見 [HTTP Direct Download](docs/HTTP-DIRECT-1.6.md)。
 - SMB、FTP／FTPS、WebDAV HTTP／HTTPS。WebDAV 支援小檔案並行；SMB 連線由 Windows 管理。
 - 遠端工具列可開啟 Windows 多檔上傳選擇器，或為選取的檔案開啟「另存新檔」。選取資料夾時可指定下載目的目錄。
 - 清單排序、欄寬調整、本機與 SFTP 檔案管理、目錄遞迴複製，以及 Explorer 拖放。
@@ -62,10 +72,12 @@ dotnet run --project MS-SFTP.csproj -c Release
 自包含發行範例
 
 ```powershell
-dotnet publish MS-SFTP.csproj -c Release -r win-x64 --self-contained true
+dotnet publish MS-SFTP.csproj -c Release -r win-x64 --self-contained true -o .\bin\release-bundle
+dotnet publish MS-SFTP.csproj -c Release -r win-x64 --self-contained true -p:CliBuild=true -o .\bin\release-bundle\cli
+.\bin\release-bundle\cli\MS-SFTP-cli.exe --help
 ```
 
-保留完整 publish 目錄。可依目標架構改用 `win-x86` 或 `win-arm64`。自包含發行包含 .NET Runtime，仍需要 WebView2 Runtime。
+保留完整 publish 目錄（含 cli 子目錄）。安裝版 CLI 位於安裝資料夾的 cli 子目錄，預設不修改 PATH。可依目標架構改用 `win-x86` 或 `win-arm64`。自包含發行包含 .NET Runtime，仍需要 WebView2 Runtime。
 
 ## 專案結構
 
@@ -83,7 +95,7 @@ MS-SFTP.csproj               主專案
 
 ## 測試與發行
 
-Windows 驗收見 [發行清單](docs/RELEASE-CHECKLIST-1.5.1.md) 與 [1.5.2 安全修補](docs/SECURITY-1.5.2.md)。版本一致性可執行 `./scripts/Test-ReleaseMetadata.ps1`。
+HTTP 直連下載請見 [HTTP Direct Download](docs/HTTP-DIRECT-1.6.md)。Windows 驗收見 [發行清單](docs/RELEASE-CHECKLIST-1.5.1.md) 與 [1.5.2 安全修補](docs/SECURITY-1.5.2.md)。版本一致性可執行 `./scripts/Test-ReleaseMetadata.ps1`。
 
 ```powershell
 ./tests/Run-SecurityTests.ps1

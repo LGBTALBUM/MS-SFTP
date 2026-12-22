@@ -137,21 +137,21 @@ internal sealed partial class MainForm
     }
     void AddExportBar(Form form, string side)
     {
-        var panel = new Panel { Dock = DockStyle.Bottom, Height = 42, Padding = new Padding(5), BackColor = Color.FromArgb(255, 239, 247) };
+        var panel = new Panel { Dock = DockStyle.Bottom, Height = 42, Padding = new Padding(5), BackColor = AppTheme.Strip };
         var label = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, AutoEllipsis = true,
-            ForeColor = Color.FromArgb(125, 85, 112), BackColor = Color.FromArgb(255, 226, 240) };
+            ForeColor = AppTheme.Ink, BackColor = AppTheme.AccentSurface };
         panel.Controls.Add(label);
         Button? prepare = null, clear = null;
         if (side == "remote")
         {
             prepare = new Button { Dock = DockStyle.Right, Width = 112, Text = I18n.T("準備拖出"), FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(255, 241, 247), ForeColor = Color.FromArgb(125, 85, 112) };
-            prepare.FlatAppearance.BorderColor = Color.FromArgb(230, 167, 201);
+                BackColor = AppTheme.ButtonSurface, ForeColor = AppTheme.Ink };
+            AppTheme.ApplyButton(prepare);
             panel.Controls.Add(prepare); prepare.SendToBack();
             prepare.Click += async (_, _) => { try { await PrepareRemoteExport(); } catch (Exception ex) { Log(I18n.T("準備拖出失敗：") + ex.Message, "error"); } };
             clear=new Button {Dock=DockStyle.Right,Width=90,Text=I18n.T("清除暫存"),FlatStyle=FlatStyle.Flat,
-                BackColor=Color.FromArgb(255,241,247),ForeColor=Color.FromArgb(125,85,112)};
-            clear.FlatAppearance.BorderColor=Color.FromArgb(230,167,201);
+                BackColor=AppTheme.ButtonSurface,ForeColor=AppTheme.Ink};
+            AppTheme.ApplyButton(clear);
             panel.Controls.Add(clear);clear.SendToBack();
             clear.Click+=(_,_)=>ClearPreparedAfterConfirmation();
         }

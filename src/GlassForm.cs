@@ -1,6 +1,5 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using Microsoft.Win32;
 
 namespace MsSftp;
 
@@ -9,14 +8,19 @@ namespace MsSftp;
 internal class GlassForm : Form
 {
     const int WM_NCCALCSIZE=0x83, WM_NCHITTEST=0x84, WM_SETTINGCHANGE=0x1A,
-        WM_THEMECHANGED=0x31A, WM_DPICHANGED=0x2E0;
+        WM_THEMECHANGED=0x31A, WM_DPICHANGED=0x2E0,
+        WM_ENTERSIZEMOVE=0x231, WM_EXITSIZEMOVE=0x232, WM_MOVING=0x216, WM_SIZING=0x214;
     const int HTCLIENT=1, HTCAPTION=2, HTLEFT=10, HTRIGHT=11, HTTOP=12,
         HTTOPLEFT=13, HTTOPRIGHT=14, HTBOTTOM=15, HTBOTTOMLEFT=16, HTBOTTOMRIGHT=17;
     readonly bool custom=!SystemInformation.HighContrast;
     readonly CaptionButton? minimise, maximise, close;
     bool dark;
-    Color Shell=>dark?Color.FromArgb(43,33,49):Color.FromArgb(255,247,251);
-    Color Ink=>dark?Color.FromArgb(243,208,229):Color.FromArgb(115,77,103);
+    bool nativeMove, nativeResize, nativeSizingLoop;
+    Rectangle nativeStart;
+    internal event Action<GlassForm,Rectangle>? UserMoveCompleted;
+    internal event Action<GlassForm,Rectangle>? UserResizeCompleted;
+    Color Shell=>AppTheme.Shell;
+    Color Ink=>AppTheme.Ink;
     int D(int n)=>Math.Max(1,(int)Math.Round(n*DeviceDpi/96.0));
     int Edge=>WindowState==FormWindowState.Maximized?0:D(6);
     int Caption=>D(34);
@@ -64,7 +68,7 @@ internal class GlassForm : Form
             g.SmoothingMode=SmoothingMode.AntiAlias;
             var fill=pressed&&hover?FlatAppearance.MouseDownBackColor:hover?FlatAppearance.MouseOverBackColor:BackColor;
             if(fill!=BackColor){using var brush=new SolidBrush(fill);g.FillRectangle(brush,ClientRectangle);}
-            using var pen=new Pen(ForeColor,Math.Max(1f,1.25f*scale)){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round};
+            using var pen=new Pen(AppTheme.Current.HighContrast&&hover?SystemColors.HighlightText:ForeColor,Math.Max(1f,1.25f*scale)){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round};
             float x=Width/2f,y=Height/2f,r=5f*scale;
             switch(action){
                 case CaptionAction.Minimise:g.DrawLine(pen,x-r,y,x+r,y);break;
@@ -88,16 +92,17 @@ internal class GlassForm : Form
         var b=new CaptionButton(glyph){AccessibleName=I18n.T(label),TabIndex=tabIndex};
         b.Click+=(_,_)=>click();Controls.Add(b);return b;
     }
-    void RefreshPalette()
+    internal void RefreshPalette()
     {
         if(!custom||minimise==null||maximise==null||close==null||Disposing||IsDisposed)return;
-        try{dark=(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1) as int?)==0;}catch{dark=false;}
+        dark=AppTheme.Current.Dark;
         BackColor=Shell;
         foreach(var b in new[]{minimise!,maximise!,close!}){b.BackColor=Shell;b.ForeColor=Ink;b.FlatAppearance.MouseOverBackColor=dark?Color.FromArgb(79,52,75):Color.FromArgb(250,224,237);b.FlatAppearance.MouseDownBackColor=dark?Color.FromArgb(102,61,91):Color.FromArgb(243,197,220);}
         close!.FlatAppearance.MouseOverBackColor=dark?Color.FromArgb(119,51,69):Color.FromArgb(255,210,218);
+        if(AppTheme.Current.HighContrast)foreach(var b in new[]{minimise!,maximise!,close!}){b.FlatAppearance.MouseOverBackColor=SystemColors.Highlight;b.FlatAppearance.MouseDownBackColor=SystemColors.Highlight;}
         if(IsHandleCreated&&OperatingSystem.IsWindowsVersionAtLeast(10,0,22000)){
             int corner=3;DwmSetWindowAttribute(Handle,33,ref corner,sizeof(int));
-            int border=dark?0x005c4664:0x00e3d4f5;DwmSetWindowAttribute(Handle,34,ref border,sizeof(int));
+            int border=AppTheme.Current.HighContrast?unchecked((int)0xffffffff):dark?0x005c4664:0x00e3d4f5;DwmSetWindowAttribute(Handle,34,ref border,sizeof(int));
         }
         LayoutShell();Invalidate();
     }
@@ -123,13 +128,13 @@ internal class GlassForm : Form
     {
         base.OnPaintBackground(e);if(!custom||ClientSize.Width<1||ClientSize.Height<1)return;
         var area=new Rectangle(0,0,ClientSize.Width,Caption);
-        Color left=dark?Color.FromArgb(57,38,55):Color.FromArgb(255,236,246);
+        Color left=AppTheme.Current.HighContrast?Shell:dark?Color.FromArgb(57,38,55):Color.FromArgb(255,236,246);
         using var brush=new LinearGradientBrush(area,left,Shell,LinearGradientMode.Horizontal);
         // Keep the caption controls on a uniform section of the same surface.
         float stop=Math.Clamp((minimise?.Left??area.Width)/(float)area.Width,0.01f,0.76f);
         brush.InterpolationColors=new ColorBlend{Colors=[left,Shell,Shell],Positions=[0f,stop,1f]};
         e.Graphics.FillRectangle(brush,area);
-        using var line=new Pen(dark?Color.FromArgb(79,55,75):Color.FromArgb(249,217,233));
+        using var line=new Pen(AppTheme.Current.HighContrast?SystemColors.WindowText:dark?Color.FromArgb(79,55,75):Color.FromArgb(249,217,233));
         if(Edge>0)e.Graphics.DrawRectangle(line,0,0,ClientSize.Width-1,ClientSize.Height-1);
     }
     protected override void OnPaint(PaintEventArgs e)
@@ -155,7 +160,20 @@ internal class GlassForm : Form
             int hit=t?(l?HTTOPLEFT:r?HTTOPRIGHT:HTTOP):b?(l?HTBOTTOMLEFT:r?HTBOTTOMRIGHT:HTBOTTOM):l?HTLEFT:r?HTRIGHT:p.Y<Caption&&p.Y>=0&&!(minimise?.Bounds.Contains(p)??false)&&!(maximise?.Bounds.Contains(p)??false)&&!(close?.Bounds.Contains(p)??false)?HTCAPTION:HTCLIENT;
             m.Result=(IntPtr)hit;return;
         }
-        int msg=m.Msg;base.WndProc(ref m);
+        int msg=m.Msg;
+        if(msg==WM_ENTERSIZEMOVE){nativeSizingLoop=true;nativeMove=nativeResize=false;nativeStart=Bounds;}
+        if(nativeSizingLoop&&msg==WM_MOVING)nativeMove=true;
+        if(nativeSizingLoop&&msg==WM_SIZING)nativeResize=true;
+        base.WndProc(ref m);
+        if(msg==WM_EXITSIZEMOVE&&nativeSizingLoop){
+            bool moved=nativeMove&&!nativeResize,resized=nativeResize;var from=nativeStart;
+            nativeSizingLoop=nativeMove=nativeResize=false;
+            // Let native Windows sizing complete before applying a group layout.
+            if(!IsDisposed&&IsHandleCreated){
+                if(moved)UserMoveCompleted?.Invoke(this,from);
+                else if(resized&&Bounds!=from)UserResizeCompleted?.Invoke(this,from);
+            }
+        }
         if(custom&&(msg is WM_SETTINGCHANGE or WM_THEMECHANGED or WM_DPICHANGED))RefreshPalette();
     }
 }

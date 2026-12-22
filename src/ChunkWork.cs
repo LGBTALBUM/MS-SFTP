@@ -15,5 +15,6 @@ internal sealed class ChunkWork(long count,IReadOnlySet<long>? prior=null)
         item=default;return false;
     }
     internal void Complete()=>completed++;
+    internal void Requeue((long Index,int Attempt) item)=>retries.Enqueue(item);
     internal void Retry((long Index,int Attempt) item)=>retries.Enqueue((item.Index,item.Attempt+1));
 }
