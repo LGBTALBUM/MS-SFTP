@@ -111,3 +111,9 @@ Theme preference round trip, invalid-value rejection and high-contrast priority;
 - Zoom size math, limits, reset, text font scaling, valid image/video token and video playback continuity, unsupported/error state clearing.
 - Four transfer modes: exclusive pressed state, table default, summary hides only worker details, rate bars follow the fastest current worker, shrink stale rows, retain data while switching.
 - Manual Windows: during sustained upload/download select and sort both lists; verify no changes to the current job. Switch all transfer display modes with active workers in dark/light mode at different sizes, then test media zoom and native control interaction.
+
+
+### 1.7.0.3
+
+- C# pure tray lifecycle regression: ordinary close hides even during transfer; explicit exit waits for pending operations and modal/OLE; external shutdown is not hidden.
+- Manual Windows: start a large transfer, close the console and verify all windows disappear while transfer continues, restore by double-click and inspect progress; open individual windows from tray; verify Alt+F4/minimise behaviour, log and Quick Look audio/token cleanup, modal dialogs, cancel/exit confirmation, and relaunch after exit. Repeat on dark/light and across locales. Verify Windows logoff/shutdown, and no residual tray icon after exit.

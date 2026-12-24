@@ -310,7 +310,7 @@
     "SHA-256 回讀已接收 {0} 位元組。": "SHA-256 回讀已接收 {0} 位元組。",
     "本次程式工作階段：↑ {0} · ↓ {1}（含驗證 {2}）": "本次程式工作階段：↑ {0} · ↓ {1}（含驗證 {2}）",
     "本檔資料：↑ {0} · ↓ {1} · 驗證 ↓ {2} · 重試 {3} 次（資料 {4}）": "本檔資料：↑ {0} · ↓ {1} · 驗證 ↓ {2} · 重試 {3} 次（資料 {4}）",
-    "MS SFTP v1.7.0.2 已啟動": "MS SFTP v1.7.0.2 已啟動",
+    "MS SFTP v1.7.0.3 已啟動": "MS SFTP v1.7.0.3 已啟動",
     "最小化": "最小化",
     "最大化": "最大化",
     "還原": "還原",
@@ -423,7 +423,14 @@
     "音訊預覽": "音訊預覽",
     "影片預覽": "影片預覽",
     "此影音格式或編碼無法播放。": "此影音格式或編碼無法播放。",
-    "影片尺寸超過快速預覽限制。": "影片尺寸超過快速預覽限制。"
+    "影片尺寸超過快速預覽限制。": "影片尺寸超過快速預覽限制。",
+    "開啟工作區": "開啟工作區",
+    "隱藏所有視窗": "隱藏所有視窗",
+    "退出 MS-SFTP": "退出 MS-SFTP",
+    "背景執行中": "背景執行中",
+    "正在等待退出…": "正在等待退出…",
+    "程式仍在背景執行；按兩下系統匣圖示可還原，右鍵可退出。": "程式仍在背景執行；按兩下系統匣圖示可還原，右鍵可退出。",
+    "退出將取消可取消的工作，並等待目前 I/O 安全結束。確定退出？": "退出將取消可取消的工作，並等待目前 I/O 安全結束。確定退出？"
   },
   "en-GB": {
     "Completed (SHA-256 skipped)": "Completed (SHA-256 skipped)",
@@ -736,7 +743,7 @@
     "SHA-256 回讀已接收 {0} 位元組。": "SHA-256 readback received {0} bytes.",
     "本次程式工作階段：↑ {0} · ↓ {1}（含驗證 {2}）": "App session: ↑ {0} · ↓ {1} (including verification {2})",
     "本檔資料：↑ {0} · ↓ {1} · 驗證 ↓ {2} · 重試 {3} 次（資料 {4}）": "File payload: ↑ {0} · ↓ {1} · verification ↓ {2} · retries {3} (payload {4})",
-    "MS SFTP v1.7.0.2 已啟動": "MS SFTP v1.7.0.2 started",
+    "MS SFTP v1.7.0.3 已啟動": "MS SFTP v1.7.0.3 started",
     "最小化": "Minimise",
     "最大化": "Maximise",
     "還原": "Restore",
@@ -849,7 +856,14 @@
     "音訊預覽": "Audio preview",
     "影片預覽": "Video preview",
     "此影音格式或編碼無法播放。": "This media format or codec cannot be played.",
-    "影片尺寸超過快速預覽限制。": "Video dimensions exceed the Quick Look limit."
+    "影片尺寸超過快速預覽限制。": "Video dimensions exceed the Quick Look limit.",
+    "開啟工作區": "Open workspace",
+    "隱藏所有視窗": "Hide all windows",
+    "退出 MS-SFTP": "Exit MS-SFTP",
+    "背景執行中": "Running in background",
+    "正在等待退出…": "Waiting to exit…",
+    "程式仍在背景執行；按兩下系統匣圖示可還原，右鍵可退出。": "Still running in the background. Double-click the tray icon to restore; right-click to exit.",
+    "退出將取消可取消的工作，並等待目前 I/O 安全結束。確定退出？": "Exiting will cancel cancellable tasks and wait for current I/O to finish safely. Exit now?"
   },
   "ja-JP": {
     "Completed (SHA-256 skipped)": "完了（SHA-256 スキップ）",
@@ -1162,7 +1176,7 @@
     "SHA-256 回讀已接收 {0} 位元組。": "SHA-256 再読込で {0} バイトを受信しました。",
     "本次程式工作階段：↑ {0} · ↓ {1}（含驗證 {2}）": "アプリセッション：↑ {0} · ↓ {1}（検証 {2} を含む）",
     "本檔資料：↑ {0} · ↓ {1} · 驗證 ↓ {2} · 重試 {3} 次（資料 {4}）": "ファイルデータ：↑ {0} · ↓ {1} · 検証 ↓ {2} · 再試行 {3} 回（データ {4}）",
-    "MS SFTP v1.7.0.2 已啟動": "MS SFTP v1.7.0.2 を起動しました",
+    "MS SFTP v1.7.0.3 已啟動": "MS SFTP v1.7.0.3 を起動しました",
     "最小化": "最小化",
     "最大化": "最大化",
     "還原": "元に戻す",
@@ -1275,7 +1289,14 @@
     "音訊預覽": "音声プレビュー",
     "影片預覽": "動画プレビュー",
     "此影音格式或編碼無法播放。": "このメディア形式またはコーデックは再生できません。",
-    "影片尺寸超過快速預覽限制。": "動画の寸法がプレビューの上限を超えています。"
+    "影片尺寸超過快速預覽限制。": "動画の寸法がプレビューの上限を超えています。",
+    "開啟工作區": "ワークスペースを開く",
+    "隱藏所有視窗": "すべてのウィンドウを隠す",
+    "退出 MS-SFTP": "MS-SFTP を終了",
+    "背景執行中": "バックグラウンドで実行中",
+    "正在等待退出…": "終了を待機中…",
+    "程式仍在背景執行；按兩下系統匣圖示可還原，右鍵可退出。": "バックグラウンドで実行中です。通知領域のアイコンをダブルクリックして復元し、右クリックして終了できます。",
+    "退出將取消可取消的工作，並等待目前 I/O 安全結束。確定退出？": "終了するとキャンセル可能な処理を中止し、現在の I/O が安全に終了するまで待機します。終了しますか？"
   },
   "ca-ES": {
     "Completed (SHA-256 skipped)": "Completat (SHA-256 omès)",
@@ -1588,7 +1609,7 @@
     "SHA-256 回讀已接收 {0} 位元組。": "La relectura SHA-256 ha rebut {0} bytes.",
     "本次程式工作階段：↑ {0} · ↓ {1}（含驗證 {2}）": "Sessió de l’aplicació: ↑ {0} · ↓ {1} (inclou verificació {2})",
     "本檔資料：↑ {0} · ↓ {1} · 驗證 ↓ {2} · 重試 {3} 次（資料 {4}）": "Dades del fitxer: ↑ {0} · ↓ {1} · verificació ↓ {2} · reintents {3} (dades {4})",
-    "MS SFTP v1.7.0.2 已啟動": "MS SFTP v1.7.0.2 iniciat",
+    "MS SFTP v1.7.0.3 已啟動": "MS SFTP v1.7.0.3 iniciat",
     "最小化": "Minimitza",
     "最大化": "Maximitza",
     "還原": "Restaura",
@@ -1701,6 +1722,13 @@
     "音訊預覽": "Vista prèvia d’àudio",
     "影片預覽": "Vista prèvia de vídeo",
     "此影音格式或編碼無法播放。": "No es pot reproduir aquest format o còdec.",
-    "影片尺寸超過快速預覽限制。": "Les dimensions del vídeo superen el límit de la vista ràpida."
+    "影片尺寸超過快速預覽限制。": "Les dimensions del vídeo superen el límit de la vista ràpida.",
+    "開啟工作區": "Obre l’espai de treball",
+    "隱藏所有視窗": "Amaga totes les finestres",
+    "退出 MS-SFTP": "Surt de MS-SFTP",
+    "背景執行中": "En execució en segon pla",
+    "正在等待退出…": "Esperant per sortir…",
+    "程式仍在背景執行；按兩下系統匣圖示可還原，右鍵可退出。": "Continua en segon pla. Fes doble clic a la icona de la safata per restaurar; clic dret per sortir.",
+    "退出將取消可取消的工作，並等待目前 I/O 安全結束。確定退出？": "En sortir es cancel·laran les tasques cancel·lables i s’esperarà que l’E/S actual acabi amb seguretat. Vols sortir?"
   }
 }

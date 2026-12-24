@@ -1,3 +1,10 @@
+## 1.7.0.3 — Background workspace and system tray
+
+- Main window close hides the workspace and keeps transfers running; ordinary minimise remains on the taskbar. Double-click the MS-SFTP notification-area icon to restore the previously visible workspace. Individual tool windows remain independently closable and reopenable.
+- Native tray menu opens individual tool windows, hides the workspace, or requests a real exit. Active operations require confirmation and cooperative cancellation; exit waits for pending I/O, modal dialogs and native drag operations. Windows shutdown is not treated as hide-to-tray.
+- Hide-to-tray revokes Quick Look snapshots and mutes preview audio. No virtual adapter, driver, privileged service or system route changes are installed.
+- Added lifecycle policy regression tests and four locales. Native Windows tray and shutdown tests pending.
+
 ## 1.7.0.2 — Restorable docking and balanced four-window layout
 
 - Remember each window's size and DPI before its first docking. Dragging it away restores its normal size at the drop location, clamped to the current monitor; when only one group member remains, restore it too. Explicit manual resize establishes a new normal size.

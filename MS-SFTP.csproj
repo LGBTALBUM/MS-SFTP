@@ -15,9 +15,9 @@
     <AssemblyName Condition="'$(CliBuild)' == 'true'">MS-SFTP-cli</AssemblyName>
     <RootNamespace>MsSftp</RootNamespace>
     <ApplicationIcon>Assets\MS-SFTP.ico</ApplicationIcon>
-    <Version>1.7.0.2</Version>
-    <AssemblyVersion>1.7.0.2</AssemblyVersion>
-    <FileVersion>1.7.0.2</FileVersion>
+    <Version>1.7.0.3</Version>
+    <AssemblyVersion>1.7.0.3</AssemblyVersion>
+    <FileVersion>1.7.0.3</FileVersion>
     <Product>MS SFTP</Product>
     <Description>Multi-stream file transfer client for Windows</Description>
     <NuGetAudit>true</NuGetAudit>

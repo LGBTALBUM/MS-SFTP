@@ -44,7 +44,7 @@ internal sealed partial class MainForm
             string dest=Path.GetFullPath(save.FileName);
             if(IsExportCachePath(dest)||!SafeWindowsName(Path.GetFileName(dest))||FolderTransfer.LocalExists(dest))throw new HttpDirectDownload.Rejected(I18n.T("目的檔案已存在或檔名不安全。"));
             cts.Token.ThrowIfCancellationRequested();
-            if(!windows.TryGetValue("transfer",out var w)||!w.Form.Visible)await Toggle("transfer");
+            if(!backgrounded&&(!windows.TryGetValue("transfer",out var w)||!w.Form.Visible))await Toggle("transfer");
             To("url",Pack("urlAccepted",new{}));
             st=new TransferState(session.Ranged?workerCount:1);transfer=st;previous=new long[st.Workers.Length];lastStates=new string[st.Workers.Length];lastTick=System.Diagnostics.Stopwatch.GetTimestamp();lastPhase="";
             Send("job",new {index=1,count=1,name=Path.GetFileName(dest),up=false});

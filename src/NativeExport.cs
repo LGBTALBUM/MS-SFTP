@@ -172,7 +172,7 @@ internal sealed partial class MainForm
     }
     async Task PrepareRemoteExport()
     {
-        if (busy || nativeExportInProgress || !Connected) return;
+        if (exitRequested || busy || nativeExportInProgress || !Connected) return;
         if(RemotePrepared){UpdateExportControls();return;}
         var selected = Selection("remote").ToArray();
         if (selected.Length == 0) return;
@@ -202,7 +202,7 @@ internal sealed partial class MainForm
     }
     void BeginNativeExport(Control control, string side, bool usePrepared)
     {
-        if(busy||nativeExportInProgress)return;
+        if(exitRequested||busy||nativeExportInProgress)return;
         var entries=(side=="remote"?remotes:locals).Where(x=>Selection(side).Contains(x.Path)&&!x.Directory&&x.Regular).ToArray();
         if(entries.Length==0)return;
         if(side=="remote"&&!Connected)return;

@@ -30,6 +30,7 @@ internal static class Program
             Test("bridge permission matrix",Bridge);
             Test("cancellation operation identity",CancellationIdentity);
             Test("window snap layout and minimum sizes",WindowSnapping);
+            Test("tray close and cooperative exit policy",TrayPolicy);
             Test("theme preference and high contrast resolution",ThemePreferences);
             Test("filename and Unicode",Names);
             Test("long-path Internet zone and unsafe names",DownloadSecurity);
@@ -68,6 +69,21 @@ internal static class Program
             Test("WebDAV diagnostics and upload pacing",DavDiagnostics);
         } finally { try { Directory.Delete(root,true); } catch(Exception e){failed++;Console.WriteLine("FAIL scratch cleanup: "+e.Message);} }
         Console.WriteLine($"{passed} passed, {failed} failed");return failed==0?0:1;
+    }
+    static void TrayPolicy()
+    {
+        var user=CloseReason.UserClosing;
+        Check(TrayLifecycle.OnClose(user,false,false,false)==TrayCloseAction.Hide,"idle close hides");
+        Check(TrayLifecycle.OnClose(user,false,true,false)==TrayCloseAction.Hide,"busy close hides without cancelling");
+        Check(TrayLifecycle.OnClose(user,false,false,true)==TrayCloseAction.Wait,"modal/OLE close waits");
+        Check(TrayLifecycle.OnClose(user,true,true,false)==TrayCloseAction.Wait,"explicit exit waits for I/O");
+        Check(TrayLifecycle.OnClose(user,true,false,true)==TrayCloseAction.Wait,"explicit exit waits for modal/OLE");
+        Check(TrayLifecycle.OnClose(user,true,false,false)==TrayCloseAction.Exit,"explicit idle exit");
+        Check(!TrayLifecycle.CanFinishExit(false,false,false),"no unsolicited exit");
+        Check(!TrayLifecycle.CanFinishExit(true,true,false),"pending work blocks exit");
+        Check(TrayLifecycle.CanFinishExit(true,false,false),"exit after cleanup");
+        foreach(var reason in new[]{CloseReason.WindowsShutDown,CloseReason.ApplicationExitCall,CloseReason.TaskManagerClosing})
+            Check(TrayLifecycle.OnClose(reason,false,true,true)==TrayCloseAction.Exit,"external shutdown is not hidden");
     }
     static void FailurePolicy()
     {
@@ -494,7 +510,7 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.7.0.2 已啟動").Contains("1.7.0.2"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.7.0.3 已啟動").Contains("1.7.0.3"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void Credentials()

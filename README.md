@@ -6,11 +6,13 @@
 
 MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸，以及 SMB、FTP／FTPS 和 WebDAV。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
 
-目前原始碼版本為 **1.7.0.2**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/LGBTALBUM/MS-SFTP/releases)。
+目前原始碼版本為 **1.7.0.3**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/LGBTALBUM/MS-SFTP/releases)。
 
 - 視窗吸附：將標題列拖到另一個 MS-SFTP 視窗或已吸附組合外側邊緣，放開滑鼠後自動排列；按住 Alt 放開可略過吸附。拖離組合時恢復吸附前的尺寸；3 窗組合可由第四窗補成 2 × 2 格子。
 
 ## 功能
+
+- 系統匣：主視窗關閉後隱藏工作區、保留傳輸；按兩下通知區圖示還原，右鍵開啟獨立視窗或退出程式。退出時若有工作，確認後安全取消並等待 I/O 結束。
 
 - 傳輸顯示：表格（預設）、格子、線條、簡潔四種模式，傳輸中可即時切換；本機與遠端仍可選取／排序目前資料夾內的檔案。
 - Quick Look：本機／遠端單檔選取後按 Space 或眼睛圖示，預覽靜態圖片、純文字、音訊與影片；圖片／影片可縮放（25–400%），文字可調整字級（50–300%），Space / Esc 關閉。見 [快速預覽](docs/QUICK-LOOK-1.6.3.md) 與 [影音預覽](docs/QUICK-LOOK-MEDIA-1.6.4.md)。
