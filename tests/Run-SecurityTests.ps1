@@ -12,7 +12,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
     dotnet build tests/MS-SFTP.SecurityTests.csproj --no-restore -c Release
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-    $dll = Join-Path $PSScriptRoot 'bin/Release/net10.0-windows/MS-SFTP.SecurityTests.dll'
+    # Ask MSBuild for the Release output so platform-versioned TFMs and
+    # custom output directories cannot leave the test runner pointing at stale binaries.
+    $targetPath = @(dotnet msbuild tests/MS-SFTP.SecurityTests.csproj -nologo -p:Configuration=Release -getProperty:TargetPath)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not resolve security regression output path' }
+    if ($targetPath.Count -ne 1 -or [string]::IsNullOrWhiteSpace($targetPath[0])) {
+        throw 'MSBuild did not return one security regression output path'
+    }
+    $dll = $targetPath[0].Trim()
+    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Security regression output not found: $dll" }
+    $dll = (Resolve-Path -LiteralPath $dll).Path
+    Write-Host "Running security regression: $dll"
     # Start-Process -NoNewWindow -PassThru can lose ExitCode on Windows.
     # Own the Process directly so the original process handle stays available.
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
