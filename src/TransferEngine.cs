@@ -9,16 +9,17 @@ internal static partial class TransferEngine
 
     public static string JoinRemote(string parent, string name) => parent.TrimEnd('/') + "/" + name;
 
-    // One independent SSH transport per worker. No bind, WAN selection or SSH multiplexing.
+    // One independent SSH transport per worker. Adaptive configured-endpoint selection; no OS route changes or SSH multiplexing.
     public static async Task RunAsync(ServerSettings settings, string local, string remote,
-        bool upload, long chunkSize, bool verify, TransferState state, CancellationToken cancellation, FileStream? lockedSource = null, bool adaptive = true, bool serverHash = false, int verifyWorkers = 8, bool resumeDownload = false,bool archiveVerifiedByHelper=false,int workerOffset=0,SftpTransferSlot? slot=null,long maximumBytes=long.MaxValue)
+        bool upload, long chunkSize, bool verify, TransferState state, CancellationToken cancellation, FileStream? lockedSource = null, bool adaptive = true, bool serverHash = false, int verifyWorkers = 8, bool resumeDownload = false,bool archiveVerifiedByHelper=false,SftpTransferSlot? slot=null,long maximumBytes=long.MaxValue,bool autoHash=false,Func<ServerDigestUnavailable,bool,VerificationDecision>? chooseVerification=null,EndpointRouting? routing=null,bool overwrite=false)
     {
+        if(overwrite&&(lockedSource!=null||resumeDownload||archiveVerifiedByHelper))throw new ArgumentException("Overwrite is copy-only and not resumable");
         if(slot!=null && state.Workers.Length!=1)throw new ArgumentException("Slot requires one worker");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var ct = stop.Token;
         ct.ThrowIfCancellationRequested();
-        using var ownedControl = slot==null?settings.Connect():null;
-        var control=slot?.Control()??ownedControl!;
+        using var ownedControls = slot==null?new SftpTransferSlot(settings):null;
+        var controls=slot??ownedControls!;
         string suffix = ".ms-sftp-" + Guid.NewGuid().ToString("N") + ".part";
         string temp = (upload ? remote : local) + suffix;
         bool created = false, committed = false;
@@ -27,17 +28,41 @@ internal static partial class TransferEngine
         DownloadResume? resume=null;
         TransferBudget.Reservation? reservation=null;
         string? marker=null; byte[]? challenge=null; bool markerCreated=false;
-        if(settings.Multi && !verify && !archiveVerifiedByHelper)
-            throw new IOException(I18n.T("雙端點傳輸需要啟用 SHA-256 驗證。"));
+        string? replacedBackup=null;
+        Action? cleanupReplacement=null;
+        if(settings.Multi && !verify && !archiveVerifiedByHelper){
+            verify=true;serverHash=false;
+            state.Report(I18n.T("雙端點傳輸已自動啟用完整 SHA-256 驗證。"),TransferEventKind.Verification);
+        }
+        bool ChooseServer() => verify&&serverHash;
+        byte[]? TryDigest(string path,long size,CancellationToken token,bool probe=false) =>
+            VerificationPolicy.AttemptServer(ref serverHash,autoHash,
+                ()=>ServerHash.Sftp(settings,path,token,probe,size),state,token,chooseVerification);
+        byte[] RemoteDigest(string path,long size,CancellationToken token){
+            if(ChooseServer()){
+                // SSH exec has its own session; do not keep an idle SFTP
+                // control channel alive throughout a potentially long hash.
+                controls.DropControl();
+                state.SetVerificationPhase(TransferPhase.ServerVerification,size);
+                var digest=TryDigest(path,size,token);
+                if(digest!=null)return digest;
+            }
+            state.SetVerificationPhase(TransferPhase.ReadbackVerification,size);
+            state.Report(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size),TransferEventKind.Verification);
+            return HashRemoteParallel(settings,controls,path,size,verifyWorkers,state,token);
+        }
         try
         {
             long size;
             DateTime sourceTime;
             FolderTransfer.CheckLocal(upload?local:Path.GetDirectoryName(local)!,!upload);
-            FolderTransfer.CheckRemote(control,upload?remote[..Math.Max(1,remote.LastIndexOf('/'))]:remote,upload,ct);
+            controls.ReadControl(c=>{
+                FolderTransfer.CheckRemote(c,upload?remote[..Math.Max(1,remote.LastIndexOf('/'))]:remote,upload,ct);
+                if(upload)FolderTransfer.CheckRemoteDestination(c,remote,false,overwrite,ct);
+                return true;
+            },state,ct);
             if (upload)
             {
-                if (FolderTransfer.RemoteExists(control,remote,ct)) throw new IOException(I18n.T("遠端目的檔案已存在，不會覆寫。"));
                 localHandle = lockedSource ?? new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read);
                 size = localHandle.Length;
                 TransferBudget.CheckMaximum(size,maximumBytes);
@@ -45,22 +70,47 @@ internal static partial class TransferEngine
                 sourceTime = lockedSource==null?File.GetLastWriteTimeUtc(local):default;
                 if(verify&&serverHash){
                     // Check the server can hash this exact SFTP namespace before sending payload.
-                    using(var empty=control.Open(temp,FileMode.CreateNew,FileAccess.Write)){created=true;}
+                    using(var empty=controls.Control().Open(temp,FileMode.CreateNew,FileAccess.Write)){created=true;}
+                    controls.DropControl();
                     state.SetPhase(TransferPhase.ServerVerification);
-                    if(!ServerHash.Sftp(settings,temp,ct,probe:true).AsSpan().SequenceEqual(SHA256.HashData(Array.Empty<byte>())))throw new IOException(I18n.T(ServerHash.Unsupported));
-                    using var file=control.Open(temp,FileMode.Open,FileAccess.Write);file.SetLength(size);
+                    var digest=TryDigest(temp,0,ct,probe:true);
+                    if(digest!=null&&!digest.AsSpan().SequenceEqual(SHA256.HashData(Array.Empty<byte>())))throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));
+                    ct.ThrowIfCancellationRequested();
+                    controls.ReadControl(c=>{
+                        FolderTransfer.CheckRemote(c,temp,false,ct);
+                        var staged=c.GetAttributes(temp);
+                        if(!staged.IsRegularFile||staged.Size!=0)throw new IOException(I18n.T("遠端暫存檔大小不符。"));
+                        return true;
+                    },state,ct);
+                    using var file=controls.Control().Open(temp,FileMode.Open,FileAccess.Write);file.SetLength(size);
                 }else{
-                    using var file=control.Open(temp,FileMode.CreateNew,FileAccess.Write);created=true;file.SetLength(size);
+                    using var file=controls.Control().Open(temp,FileMode.CreateNew,FileAccess.Write);created=true;file.SetLength(size);
                 }
             }
             else
             {
-                if (File.Exists(local) || Directory.Exists(local)) throw new IOException(I18n.T("本機目的檔案已存在，不會覆寫。"));
-                var attr = control.GetAttributes(remote);
+                FolderTransfer.CheckLocalDestination(local,false,overwrite);
+                var attr = controls.ReadControl(c=>c.GetAttributes(remote),state,ct);
                 if (!attr.IsRegularFile) throw new IOException(I18n.T("只支援一般檔案。"));
                 size = attr.Size;
                 TransferBudget.CheckMaximum(size,maximumBytes);
                 sourceTime = attr.LastWriteTimeUtc;
+                if(ChooseServer()){
+                    // A read-only account cannot create a probe in the remote namespace.
+                    // Probe the requested file only when small, otherwise do not silently
+                    // read the entire large file twice on the server.
+                    if(size<=1048576){
+                        controls.DropControl();
+                        state.SetPhase(TransferPhase.ServerVerification);
+                        TryDigest(remote,size,ct,probe:true);
+                    }else{
+                        VerificationPolicy.AttemptServer(ref serverHash,autoHash,()=>{
+                            try{_ = ServerHash.Command(remote);return Array.Empty<byte>();}
+                            catch(IOException ex){throw new ServerDigestUnavailable(I18n.T("路徑不支援伺服器端摘要指令。"),ex);}
+                        },state,ct,chooseVerification);
+                        if(serverHash)state.Report(I18n.T("大型唯讀下載：伺服器摘要將於傳輸後執行，不預先重讀整檔。"),TransferEventKind.Verification);
+                    }
+                }
                 if(resumeDownload&&DownloadResume.LocalSupported(local)&&DownloadResume.Supported(size==0?0:(size-1)/chunkSize+1)){
                     resume=new DownloadResume(local,DownloadResume.Identity(settings,local,remote,size,sourceTime,chunkSize),size,chunkSize);
                     temp=resume.Temp;localHandle=resume.Data;created=true;
@@ -82,12 +132,17 @@ internal static partial class TransferEngine
             }
             if(settings.Multi && upload){
                 marker=temp+".route"; challenge=RandomNumberGenerator.GetBytes(32);
-                using(var m=control.Open(marker,FileMode.CreateNew,FileAccess.Write)){markerCreated=true;m.Write(challenge);m.Flush();}
+                using(var m=controls.Control().Open(marker,FileMode.CreateNew,FileAccess.Write)){markerCreated=true;m.Write(challenge);m.Flush();}
             }
+            // Large jobs do not need a control connection while payload workers
+            // own their streams. Small-file slots may retain theirs for reuse.
+            if(slot==null)controls.DropControl();
             Interlocked.Exchange(ref state.Total, size);
             state.SetPhase(upload ? TransferPhase.Uploading : TransferPhase.Downloading);
             long chunkCount = size == 0 ? 0 : (size - 1) / chunkSize + 1;
             var work = new ChunkWork(chunkCount,resume?.Completed);
+            var routes=routing??new EndpointRouting(settings.Multi);
+            state.MultiPath=settings.Multi;
             var gate = new object();
             int maxWorkers=(int)Math.Min(chunkCount,state.Workers.Length);
             var policy=new AdaptivePolicy(maxWorkers,adaptive);
@@ -109,6 +164,8 @@ internal static partial class TransferEngine
             var tasks = state.Workers.Take(maxWorkers).Select(worker => Task.Run(async () =>
             {
                 int generation=state.ResetGeneration;
+                int connectedPath=-1, preferred=slot?.PreferredRoute??-1, failedPath=-1;
+                bool staggered=false;
                 SftpClient? client = null;
                 Stream? stream = null;
                 byte[] buffer = new byte[256 * 1024];
@@ -117,7 +174,7 @@ internal static partial class TransferEngine
                     try { stream?.Dispose(); } catch { }
                     if(slot==null){try { client?.Dispose(); } catch { }}
                     else if(discard)slot.DropData();
-                    stream = null; client = null;
+                    stream = null; client = null; connectedPath=-1;
                 }
                 try
                 {
@@ -138,13 +195,20 @@ internal static partial class TransferEngine
                         
                         {
                             ct.ThrowIfCancellationRequested();
+                            using var route=routes.Acquire(preferred,failedPath);
+                            failedPath=-1;preferred=route.Index;
+                            worker.ActivePath=settings.Multi?route.Index+1:0;
                             try
                             {
+                                if(client!=null&&connectedPath!=route.Index)Reset(discard:true);
                                 if (client == null)
                                 {
                                     worker.Status = "Connecting";
-                                    await Task.Delay(Math.Min(2000,150*(worker.Id-1)),ct).ConfigureAwait(false);
-                                    var endpoint=settings.Endpoint(worker.Id+workerOffset,item.Attempt);
+                                    if(!staggered){
+                                        await Task.Delay(Math.Min(2000,150*(worker.Id-1)),ct).ConfigureAwait(false);
+                                        staggered=true;
+                                    }
+                                    var endpoint=settings.Endpoint(route.Index);
                                     client = slot?.Data(endpoint)??endpoint.Connect();
                                     if(settings.Multi){
                                         FolderTransfer.CheckRemote(client,upload?temp:remote,false,ct);
@@ -152,9 +216,12 @@ internal static partial class TransferEngine
                                         else {var a=client.GetAttributes(remote);if(!a.IsRegularFile||a.Size!=size||a.LastWriteTimeUtc!=sourceTime)throw new IOException(I18n.T("Endpoint source mismatch"));}
                                     }
                                     worker.Endpoint=endpoint.Host+":"+endpoint.Port;
+                                    connectedPath=route.Index;
+                                    if(slot!=null)slot.PreferredRoute=route.Index;
                                     stream = client.Open(upload ? temp : remote, FileMode.Open, upload ? FileAccess.Write : FileAccess.Read);
                                 }
                                 worker.Status = $"Chunk {index + 1}/{chunkCount}"+(settings.Multi?" · "+worker.Endpoint:"");
+                                var payloadTime=System.Diagnostics.Stopwatch.StartNew();
                                 stream!.Seek(start, SeekOrigin.Begin);
                                 long moved = 0;
                                 while (moved < length)
@@ -174,11 +241,12 @@ internal static partial class TransferEngine
                                         n = stream.Read(buffer, 0, count);
                                         if (n == 0) throw new EndOfStreamException(I18n.T("遠端來源檔案提前結束。"));
                                         Interlocked.Add(ref worker.WireBytes, n);
+                                        if(settings.Multi)Interlocked.Add(ref state.PathBytes[route.Index],n);
                                         if(item.Attempt>1) Interlocked.Add(ref state.RetryPayloadBytes,n);
                                         RandomAccess.Write(handle, buffer.AsSpan(0, n), start + moved);
                                     }
                                     moved += n;
-                                    if(upload){Interlocked.Add(ref worker.WireBytes, n);if(item.Attempt>1) Interlocked.Add(ref state.RetryPayloadBytes,n);}
+                                    if(upload){Interlocked.Add(ref worker.WireBytes, n);if(settings.Multi)Interlocked.Add(ref state.PathBytes[route.Index],n);if(item.Attempt>1) Interlocked.Add(ref state.RetryPayloadBytes,n);}
                                     Interlocked.Exchange(ref worker.InFlight, moved);
                                 }
                                 if (upload) stream.Flush();
@@ -188,15 +256,18 @@ internal static partial class TransferEngine
                                     Interlocked.Exchange(ref worker.InFlight,0);
                                     work.Complete();Sample();
                                 }
+                                route.Success(length,payloadTime.Elapsed.TotalSeconds);
                             }
                             catch (ManualConnectionReset)
                             {
+                                route.Dispose();worker.ActivePath=0;
                                 Reset(discard:true);generation=state.ResetGeneration;
                                 Interlocked.Exchange(ref worker.InFlight,0);
                                 lock(gate){work.Requeue(item);}
                             }
                             catch (Exception ex) when (TransferRecovery.CanRetry(ex, item.Attempt, ct))
                             {
+                                route.Failure();failedPath=route.Index;worker.ActivePath=0;
                                 Interlocked.Increment(ref state.RetryAttempts);
                                 Reset(discard:true);
                                 Interlocked.Exchange(ref worker.InFlight, 0);
@@ -206,6 +277,7 @@ internal static partial class TransferEngine
                                 await Task.Delay(TransferRecovery.Delay(item.Attempt),ct).ConfigureAwait(false);
                                 lock(gate){work.Retry(item);}
                             }
+                            finally {worker.ActivePath=0;}
                         }
                     }
                     worker.Status = "Done";
@@ -231,17 +303,18 @@ internal static partial class TransferEngine
             if (upload)
             {
                 if (localHandle.Length != size || (lockedSource==null && File.GetLastWriteTimeUtc(local) != sourceTime)) throw new IOException(I18n.T("來源檔案在傳輸時變動。"));
-                if (control.GetAttributes(temp).Size != size) throw new IOException(I18n.T("遠端暫存檔大小不符。"));
+                var staged=controls.ReadControl(c=>c.GetAttributes(temp),state,ct);
+                if (!staged.IsRegularFile || staged.Size != size) throw new IOException(I18n.T("遠端暫存檔大小不符。"));
             }
             else
             {
                 localHandle.Flush(true);
-                var attr = control.GetAttributes(remote);
+                var attr = controls.ReadControl(c=>c.GetAttributes(remote),state,ct);
                 if (!attr.IsRegularFile || attr.Size != size || attr.LastWriteTimeUtc != sourceTime) {resume?.Reset();throw new IOException(I18n.T("遠端來源檔案在傳輸時變動。"));}
             }
             if (verify)
             {
-                state.SetPhase(serverHash ? TransferPhase.ServerVerification : TransferPhase.ReadbackVerification);
+                state.SetVerificationPhase(TransferPhase.LocalVerification,size);
                 // Mandatory verification cannot be skipped, including two-endpoint
                 // transfers and recovered downloads. Upload preflight is outside this scope.
                 bool optional=state.AllowSkip && !settings.Multi && lockedSource==null && !resumeDownload && !archiveVerifiedByHelper && slot==null;
@@ -251,9 +324,8 @@ internal static partial class TransferEngine
                 try {
                     var vct=verificationStop.Token;
                     localHandle.Position = 0;
-                    byte[] a = Hash(localHandle, size, vct);
-                    if(!serverHash)state.Report(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size), TransferEventKind.Verification);
-                    byte[] b = serverHash?ServerHash.Sftp(settings,upload?temp:remote,vct):HashRemoteParallel(settings,control,upload?temp:remote,size,verifyWorkers,state,vct);
+                    byte[] a = Hash(localHandle, size, vct,state);
+                    byte[] b = RemoteDigest(upload?temp:remote,size,vct);
                     // A known digest mismatch must never be converted to a skip.
                     if (!a.AsSpan().SequenceEqual(b)) {resume?.Reset();throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));}
                 }
@@ -262,33 +334,116 @@ internal static partial class TransferEngine
                     state.Report(I18n.T("使用者跳過 SHA-256 驗證；完整性未經驗證。"),TransferEventKind.Verification);
                 }
                 finally { state.EndOptionalVerification(); }
-                if(!upload){var latest=control.GetAttributes(remote);if(!latest.IsRegularFile||latest.Size!=size||latest.LastWriteTimeUtc!=sourceTime){resume?.Reset();throw new IOException(I18n.T("遠端來源檔案在傳輸時變動。"));}}
             }
             ct.ThrowIfCancellationRequested();
             FolderTransfer.CheckLocal(upload?local:Path.GetDirectoryName(local)!,!upload);
-            FolderTransfer.CheckRemote(control,upload?remote[..Math.Max(1,remote.LastIndexOf('/'))]:remote,upload,ct);
             if (upload)
             {
-                if (FolderTransfer.RemoteExists(control,remote,ct)) throw new IOException(I18n.T("遠端目的檔案在傳輸時出現，取消提交。"));
+                // Retry only read-only precommit checks, not the rename itself.
+                var (commitControl,replaceDestination)=controls.ReadControl(c=>{
+                    FolderTransfer.CheckRemote(c,remote[..Math.Max(1,remote.LastIndexOf('/'))],true,ct);
+                    FolderTransfer.CheckRemote(c,temp,false,ct);
+                    var staged=c.GetAttributes(temp);
+                    if(!staged.IsRegularFile||staged.Size!=size)throw new IOException(I18n.T("遠端暫存檔大小不符。"));
+                    bool exists=FolderTransfer.CheckRemoteDestination(c,remote,false,overwrite,ct);
+                    return (c,exists);
+                },state,ct);
                 commit.Begin(ct);
-                control.RenameFile(temp, remote); // standard SFTP rename, not POSIX overwrite
+                try{
+                    commitControl.RenameFile(temp,remote,replaceDestination); // no retry
+                }catch(NotSupportedException ex) when(replaceDestination&&
+                    ex.Message=="Extension method posix-rename@openssh.com currently not supported by the server."){
+                    // SSH.NET 2026.0.1 throws this exact exception before SendRequest.
+                    // No rename was sent. Do not apply this fallback to timeouts,
+                    // disconnects, permission errors or other uncertain outcomes.
+                    commit=new CommitBoundary();
+                    ct.ThrowIfCancellationRequested();
+                    FolderTransfer.CheckRemote(commitControl,temp,false,ct);
+                    if(commitControl.GetAttributes(temp).Size!=size)
+                        throw new IOException(I18n.T("遠端暫存檔大小不符。"));
+                    bool stillExists=FolderTransfer.CheckRemoteDestination(commitControl,remote,false,true,ct);
+                    if(stillExists){
+                        string backup=remote+".ms-sftp-"+Guid.NewGuid().ToString("N")+".bak";
+                        FolderTransfer.CheckRemoteDestination(commitControl,backup,false,false,ct);
+                        state.Report(I18n.F("伺服器不支援原子覆寫，改用相容模式。原檔備份：{0}",backup),TransferEventKind.Cleanup);
+                        var original=commitControl.GetAttributes(remote);
+                        if(!original.IsRegularFile)throw new IOException(I18n.T("只支援一般檔案。"));
+                        commit.Begin(ct);
+                        replacedBackup=backup;
+                        // Both standard renames use initially absent destinations.
+                        // Do not remove the backup until replacement is confirmed.
+                        commitControl.RenameFile(remote,backup);
+                        FolderTransfer.CheckRemote(commitControl,backup,false,ct);
+                        FolderTransfer.CheckRemoteDestination(commitControl,remote,false,false,ct);
+                        FolderTransfer.CheckRemote(commitControl,temp,false,ct);
+                        var staged=commitControl.GetAttributes(temp);
+                        if(!staged.IsRegularFile||staged.Size!=size)
+                            throw new IOException(I18n.T("遠端暫存檔大小不符。"));
+                        ct.ThrowIfCancellationRequested();
+                        commitControl.RenameFile(temp,remote);
+                        cleanupReplacement=()=>{
+                            // Cleanup is best effort, on this same connection only.
+                            // Compare listings against the two pre-rename snapshots.
+                            // Do not act on a changed path, symlink or directory.
+                            string parent=remote[..Math.Max(1,remote.LastIndexOf('/'))];
+                            FolderTransfer.CheckRemote(commitControl,parent,true,ct);
+                            var matches=FolderTransfer.RemoteEntries(commitControl,parent,ct)
+                                .Where(e=>e.FullName==remote||e.FullName==backup).ToList();
+                            var destination=matches.Where(e=>e.FullName==remote).ToList();
+                            var saved=matches.Where(e=>e.FullName==backup).ToList();
+                            if(destination.Count!=1||saved.Count!=1||
+                                !destination[0].IsRegularFile||destination[0].IsSymbolicLink||
+                                !saved[0].IsRegularFile||saved[0].IsSymbolicLink||
+                                destination[0].Length!=staged.Size||destination[0].LastWriteTimeUtc!=staged.LastWriteTimeUtc||
+                                saved[0].Length!=original.Size||saved[0].LastWriteTimeUtc!=original.LastWriteTimeUtc)
+                                throw new IOException("Backup cleanup identity check failed.");
+                            ct.ThrowIfCancellationRequested();
+                            // ISftpFile.Delete sends REMOVE for this regular file
+                            // without resolving its final component through REALPATH.
+                            // No retry, wildcard, or recursive deletion.
+                            saved[0].Delete();
+                        };
+                    }else{
+                        commit.Begin(ct);
+                        commitControl.RenameFile(temp,remote);
+                    }
+                }
             }
             else
             {
+                var latest=controls.ReadControl(c=>{
+                    FolderTransfer.CheckRemote(c,remote,false,ct);
+                    return c.GetAttributes(remote);
+                },state,ct);
+                if(!latest.IsRegularFile||latest.Size!=size||latest.LastWriteTimeUtc!=sourceTime){
+                    resume?.Reset();throw new IOException(I18n.T("遠端來源檔案在傳輸時變動。"));
+                }
                 TransferBudget.CheckFloor(temp);
                 using var zone=SecurityHardening.MarkPinnedDownload(temp,localHandle);
+                bool replaceDestination=FolderTransfer.CheckLocalDestination(local,false,overwrite);
                 commit.Begin(ct);
-                SafeMove.RenameManagement(localHandle.SafeFileHandle,Path.GetFullPath(local));
+                SafeMove.RenameManagement(localHandle.SafeFileHandle,Path.GetFullPath(local),replaceDestination);
             }
             commit.Confirm();
             committed = true;
+            if(replacedBackup!=null){
+                try{
+                    if(cleanupReplacement==null)throw new InvalidOperationException();
+                    cleanupReplacement();
+                    state.Report(I18n.T("覆寫完成，本次備份已自動清理。"));
+                }catch{
+                    // The upload was committed; a cleanup failure must not fail
+                    // the queue or retry a DELETE with an uncertain result.
+                    state.Report(I18n.F("覆寫完成，但備份清理未確認，請檢查：{0}",replacedBackup),TransferEventKind.Cleanup);
+                }
+            }
             resume?.Finish();
             // For a destructive upload verify the final name, not only the temporary file.
             if(lockedSource!=null){
                 if(!upload||!verify)throw new InvalidOperationException();
                 lockedSource.Position=0;
-                if(!serverHash)state.Report(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size), TransferEventKind.Verification);
-                if(!Hash(lockedSource,size,ct).AsSpan().SequenceEqual(serverHash?ServerHash.Sftp(settings,remote,ct):HashRemoteParallel(settings,control,remote,size,verifyWorkers,state,ct)))
+                state.SetVerificationPhase(TransferPhase.LocalVerification,size);
+                if(!Hash(lockedSource,size,ct,state).AsSpan().SequenceEqual(RemoteDigest(remote,size,ct)))
                     throw new IOException(I18n.T("最終目的檔驗證失敗，來源保留。"));
             }
             state.SetPhase(TransferPhase.Completed);
@@ -300,8 +455,11 @@ internal static partial class TransferEngine
         }
         finally
         {
-            if(commit.Uncertain)CommitBoundary.ReportUncertain(state, upload?remote:local, temp);
-            if(markerCreated)try{control.DeleteFile(marker!);}catch{state.Report(I18n.F("Endpoint probe may remain: {0}",marker??"" ),TransferEventKind.Cleanup);}
+            if(commit.Uncertain){
+                CommitBoundary.ReportUncertain(state, upload?remote:local, temp);
+                if(replacedBackup!=null)state.Report(I18n.F("相容覆寫未確認，請一併檢查原檔備份：{0}",replacedBackup),TransferEventKind.Cleanup);
+            }
+            if(markerCreated)try{ct.ThrowIfCancellationRequested();controls.Control().DeleteFile(marker!);}catch{state.Report(I18n.F("Endpoint probe may remain: {0}",marker??"" ),TransferEventKind.Cleanup);}
             if(resume!=null){
                 resume.Dispose();
                 if(!committed)state.Report(I18n.F("續傳暫存已保留：{0}",temp),TransferEventKind.Cleanup);

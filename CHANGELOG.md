@@ -1,3 +1,59 @@
+## 1.8.1.0 — Temporary Hyper-V management adapter experiment
+
+- Add an explicit, UAC-confirmed action to create a temporary Management OS vNIC on a named, pre-existing Hyper-V External vSwitch. The app never creates or reconfigures the vSwitch or physical NIC.
+- Launch a small elevated broker that owns the adapter lifetime, removes only the exact generated adapter identity, and cleans up after the GUI process exits. Keep a lease for stale-adapter recovery after abnormal termination.
+- Set IPv4 and IPv6 interface metrics to 4096 and disable DNS registration on the new interface. Windows may still learn addresses and routes from the upstream network.
+- Show the new address inventory through existing network diagnostics. This release does not bind SFTP sockets to the adapter and cannot promise a new public address or WAN path.
+- Add adapter lifecycle controls to Advanced settings.
+
+## 1.7.2.0 — Source address pool and network diagnostics
+
+- Add read-only interface and IPv4/IPv6 address inventory with candidate filtering, DAD status, address origin, gateway list and heuristic IPv6 /64 grouping.
+- Add opt-in, source-bound TCP connectivity tests for explicitly configured direct SFTP endpoints; bounded DNS results, 24 attempts, four in parallel, per-probe deadline, no SSH auth or payload. Proxy sessions cannot use the GUI direct probe.
+- Add advanced WebView diagnostics and CLI `network` with help aliases and JSON results. No changes to system networking, DNS configuration, credentials, SSH trust or transfer routing.
+
+## 1.7.1.0 — Adaptive SFTP endpoint routing
+
+- Replace fixed odd/even worker routing with load- and throughput-aware chunk scheduling, connection reuse, bounded transient-failure cooldown and periodic idle-path probes.
+- Share scheduling across small-file batch slots and show per-endpoint active workers and payload rates in every transfer view.
+- Preserve endpoint trust, mandatory verification, retry limits and commit rules; no changes to Windows network adapters, DNS or routing tables.
+
+## 1.7.0.8 — Recover expired SFTP control channels during verification
+
+- Release large-job control connections while payload workers run and release control before long SSH Exec verification. Recreate and validate the pinned primary connection for readback metadata and final commit checks.
+- Retry only read-only metadata/EOF checks and existing bounded chunk/readback operations on transient disconnects, including SSH.NET's exact closed-subsystem exception. Report reconnect attempts; never replay create, rename, delete or uncertain commits.
+- Recheck source size, regular-file type and modification time before local commit; preserve mandatory verification and existing resume identity. Improve SSH Exec disconnection diagnostics.
+- Added policy regression cases; Windows runtime and real SFTP integration still pending.
+
+## 1.7.0.7 — Remember native file dialog locations
+
+- Remember the last accepted upload source folder and download destination folder independently in the existing CurrentUser DPAPI settings. Single-file save, folder download, and direct HTTP(S) download share download history.
+- Subsequent files in a multi-file save selection start in the last accepted folder; cancelling the selection does not replace persisted history. No automatic change to the Local pane or destination overwrite policy.
+- Revalidate remembered local-drive directories and skip unavailable, excluded, reparse or network/device paths. Fall back to the current Local pane directory or native dialog default; preference write failures do not prevent transfer.
+- Added persistence and fallback regressions. Windows native dialog behaviour / C# tests pending.
+
+## 1.7.0.6 — Optional advanced route ports
+
+- Clearing the secondary SFTP host and port can now be saved; an inactive port is ignored and normalized internally to 22. A populated secondary host with a blank port uses 22; explicitly invalid active ports remain rejected.
+- Direct proxy mode ignores the inactive proxy port. Non-SFTP/SMB hidden fields and read-only connected route fields no longer block saving transfer preferences.
+- Changing an unused secondary port no longer invalidates a saved login route; disabling or changing an active secondary endpoint still requires route validation.
+- Added frontend and host-side validation regressions; Windows C# validation pending.
+
+## 1.7.0.5 — Verification strategy and recovery
+
+- Replace the two verification checkboxes with four persisted strategies; migrate prior preferences without enabling automatic extra traffic.
+- Auto explicitly allows full readback when a server digest is unavailable; strict GUI mode offers one server retry or a readback choice before releasing the staging file. Digest mismatch, host-key / authentication failures and mandatory verification boundaries remain fail-closed. Dual-endpoint normal transfers force SHA-256.
+- Distinguish SSH exec status, timeout, unsupported path, response format and response size failures without exposing untrusted command output. Size-aware server digest timeout, bounded small-download and empty-upload probes; large read-only downloads avoid a redundant full-file probe.
+- Separate local hash, remote readback and indeterminate server hash progress from payload transfer; update CLI help and add policy/progress regression cases.
+- Existing download resume identity unchanged. Windows C# and actual SSH/FTP/WebView2 validation pending.
+
+## 1.7.0.4 — Saved connections and persistent advanced settings
+
+- Multiple saved primary connection profiles (protocol, host, port, user, password, root and optional key path). Select a saved entry or create a new one; a successful remembered login updates only its matching primary identity. Delete one selected entry after confirmation; unchecking remember never deletes others.
+- Advanced settings persist independently on Apply & save, including secondary endpoint, proxy and all transfer options. Switching profiles does not overwrite the latest advanced settings.
+- Migrate the legacy single DPAPI login into an atomically written, bounded DPAPI settings database. Only non-secret profile metadata is sent to WebView; saved passwords require matching primary identity and secondary/proxy route.
+- Added settings and bridge regressions; Windows C# / WebView2 validation pending.
+
 ## 1.7.0.3 — Background workspace and system tray
 
 - Main window close hides the workspace and keeps transfers running; ordinary minimise remains on the taskbar. Double-click the MS-SFTP notification-area icon to restore the previously visible workspace. Individual tool windows remain independently closable and reopenable.

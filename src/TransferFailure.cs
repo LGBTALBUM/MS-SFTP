@@ -21,6 +21,10 @@ internal static class TransferFailure
         SshOperationTimeoutException or TimeoutException => TransferFailureKind.Timeout,
         SocketException socket when socket.SocketErrorCode == SocketError.AccessDenied => TransferFailureKind.AccessDenied,
         SocketException socket when socket.SocketErrorCode == SocketError.TimedOut => TransferFailureKind.Timeout,
+        // SSH.NET may leave the transport connected while its SFTP subsystem
+        // has closed. Only this exact library error is a transient disconnect.
+        InvalidOperationException invalid when invalid.Source=="Renci.SshNet" &&
+            invalid.Message=="The session is not open." => TransferFailureKind.Connection,
         SshConnectionException or SocketException => TransferFailureKind.Connection,
         IOException => TransferFailureKind.Io,
         _ => TransferFailureKind.Unknown

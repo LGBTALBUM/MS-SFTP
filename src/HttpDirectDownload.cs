@@ -194,10 +194,11 @@ internal sealed class HttpDirectDownload : IDisposable
             data.Position=0;byte[] test=new byte[(int)Math.Min(ProbeBytes,data.Length)];data.ReadExactly(test);
             if(LooksLikePage(test)||(tag!=null&&!test.AsSpan().SequenceEqual(prefix))){resume?.Reset();throw Changed();}
             if(expected!=null||verify){
-                byte[] actual=Hash(data,state.Total,ct);
+                state.SetVerificationPhase(TransferPhase.LocalVerification,state.Total);
+                byte[] actual=Hash(data,state.Total,ct,state,false);
                 if(expected!=null&&!CryptographicOperations.FixedTimeEquals(actual,expected)){resume?.Reset();throw Error("SHA-256 不一致，未提交檔案。");}
                 if(verify&&expected==null){
-                    state.SetPhase(TransferPhase.ReadbackVerification);
+                    state.SetVerificationPhase(TransferPhase.ReadbackVerification,state.Total);
                     using var check=Request(final,null,null,tag,ct);
                     CheckHeaders(check);
                     if(check.StatusCode!=HttpStatusCode.OK||(tag!=null&&(check.Headers.ETag==null||check.Headers.ETag.IsWeak||check.Headers.ETag.Tag!=tag.Tag))||
@@ -254,11 +255,11 @@ internal sealed class HttpDirectDownload : IDisposable
         catch{throw tasks.Where(t=>t.IsFaulted).SelectMany(t=>t.Exception!.Flatten().InnerExceptions).FirstOrDefault(e=>e is not OperationCanceledException)??new OperationCanceledException(token);}
         if(!work.Done)throw Changed();
     }
-    static byte[] Hash(Stream stream,long size,CancellationToken ct,TransferState? verification=null)
+    static byte[] Hash(Stream stream,long size,CancellationToken ct,TransferState? verification=null,bool remote=true)
     {
         if(stream.CanSeek)stream.Position=0;
         using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);byte[] buffer=new byte[256*1024];long remaining=size;
-        while(remaining>0){ct.ThrowIfCancellationRequested();int n=TransferBudget.ReadWithIdleTimeout(stream,buffer.AsMemory(0,(int)Math.Min(remaining,buffer.Length)),ct);if(n==0)throw Changed();hash.AppendData(buffer,0,n);remaining-=n;if(verification!=null)Interlocked.Add(ref verification.VerificationBytes,n);}
+        while(remaining>0){ct.ThrowIfCancellationRequested();int n=TransferBudget.ReadWithIdleTimeout(stream,buffer.AsMemory(0,(int)Math.Min(remaining,buffer.Length)),ct);if(n==0)throw Changed();hash.AppendData(buffer,0,n);remaining-=n;if(verification!=null){Interlocked.Add(ref verification.VerificationDone,n);if(remote)Interlocked.Add(ref verification.VerificationBytes,n);}}
         if(TransferBudget.ReadWithIdleTimeout(stream,buffer.AsMemory(0,1),ct)!=0)throw Changed();
         return hash.GetHashAndReset();
     }

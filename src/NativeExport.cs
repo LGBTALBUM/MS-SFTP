@@ -61,7 +61,7 @@ internal sealed partial class MainForm
         foreach(var entry in entries.Where(x=>SecurityHardening.Suspicious(x.Name)))Log(I18n.F("檔名包含不可見或方向控制字元：{0}",SecurityHardening.Visible(entry.Name)),"warn");
         Cache.EnsureRoot();Cache.Sweep(TransferBudget.CacheTtl);
         if(entries.Any(x=>x.Size<0))Log(I18n.T("部分檔案大小未知；傳輸期間仍會限制暫存容量。"),"warn");
-        TransferBudget.CheckExportSelection(entries.Select(x=>x.Size),settings==null&&currentOptions.Verify&&!currentOptions.ServerHash);
+        TransferBudget.CheckExportSelection(entries.Select(x=>x.Size),settings==null&&currentOptions.Verify);
     }
     string? activeNativeSide;
     Entry[] activeNativeEntries = [];

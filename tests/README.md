@@ -117,3 +117,40 @@ Theme preference round trip, invalid-value rejection and high-contrast priority;
 
 - C# pure tray lifecycle regression: ordinary close hides even during transfer; explicit exit waits for pending operations and modal/OLE; external shutdown is not hidden.
 - Manual Windows: start a large transfer, close the console and verify all windows disappear while transfer continues, restore by double-click and inspect progress; open individual windows from tray; verify Alt+F4/minimise behaviour, log and Quick Look audio/token cleanup, modal dialogs, cancel/exit confirmation, and relaunch after exit. Repeat on dark/light and across locales. Verify Windows logoff/shutdown, and no residual tray icon after exit.
+
+
+### 1.7.0.4
+- DPAPI migration, multiple users/ports, upsert by primary identity, per-profile deletion, independent advanced settings, secret encryption and route-bound credential reuse.
+- Manual Windows: save two different hosts or ports/users, restart, select each without exposing password text; confirm changing secondary/proxy requires re-entry; delete one profile, leave others and advanced options unchanged; apply advanced while disconnected and while connected, restart; verify all four locales and the connection window height.
+
+### 1.7.0.5
+- Strategy persistence (including legacy boolean mapping), CLI Auto flag, case-specific server failure fallback, single retry, cancellation and host-key/mismatch rejection.
+- Local/readback progress resets and indeterminate server progress, frontend mode selection and four locale checks.
+- Windows integration: interrupt a server digest after successful payload transfer; choose readback, assert no payload worker replay and verify output against a known digest. Repeat with mandatory dual-endpoint and resumed downloads, a deliberately mismatching digest, unsupported SSH Exec, and cancellation during the retry prompt.
+
+### 1.7.0.6
+- Clear secondary Host and Port, save, reopen with both fields blank; an active hostname with no Port defaults to 22. Active invalid ports are rejected.
+- Inactive proxy/secondary inputs cannot block saving unrelated transfer preferences; saved login route matching ignores only inactive secondary ports.
+
+### 1.7.0.7
+- Upload and download directory history round trips independently; changing advanced settings does not discard history and history does not overwrite login profiles.
+- Prefer a valid previous local directory; fall back for missing, excluded, relative and UNC paths.
+- Native Windows manual test: pick different upload and download directories, cancel a later picker, restart and confirm both remain independent. Download a folder and HTTP URL to verify shared download history.
+
+### 1.7.0.8
+- Closed-subsystem exception classification, reconnect only for safe read-only control operations, no retry on host-key failure, local I/O or cancellation.
+- Windows integration: allow SFTP control channel to expire after payload; cause SSH Exec to fail, assert readback uses a newly authenticated pinned primary connection and receives payload. Interrupt the readback control channel before EOF check; verify reconnect and successful commit. Inject a dropped rename response and assert no rename replay.
+
+### 1.7.1.0
+
+- EndpointRouting: explore both pinned destinations, weighted distribution, transient cooldown, retry alternate, idle re-probe, cancellation neutrality, single endpoint retry.
+- Frontend: dual path telemetry, stale state clearing, all transfer views.
+- Windows integration: transfer one large file with two verified endpoints, throttle each independently, confirm workers can move at chunk boundaries; confirm SHA-256 mismatch/host-key failures remain fatal. Repeat for small-file batch and CLI.
+
+### 1.7.2.0
+
+- SourceAddressPool candidate filtering, grouping /64 and /128, family matching, probe cap, proxy/trust gating, CLI network argument validation.
+- Local loopback-bound TCP test, without sending application data; no public network test required by the C# suite.
+- Frontend: diagnostic controls, actual TCP timing rendering and literal interface names.
+- Windows x64 CLI smoke includes `network` local inventory and help aliases.
+- Manual test: compare GUI with Get-NetIPAddress, then explicitly probe your own direct SFTP endpoint. Check router WAN counters separately; no WAN assertion based solely on source address or TCP success.

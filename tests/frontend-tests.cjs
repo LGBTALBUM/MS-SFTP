@@ -54,7 +54,7 @@ console.log('PASS host theme controls and explicit dark palette');
 
 assert.equal((html.match(/data-window="advanced"/g)||[]).length,1);
 const advancedHtml=html.slice(html.indexOf('data-window="advanced"'),html.indexOf('data-window="local"'));
-for(const id of ['secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser','proxyPassword','up','down','chunk','verify','adaptive','serverHash','resume','pack','advancedApply','advancedReset']){
+for(const id of ['secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser','proxyPassword','up','down','chunk','verificationMode','adaptive','resume','pack','advancedApply','advancedReset']){
  assert.equal((html.match(new RegExp('id="'+id+'"','g'))||[]).length,1,id);
  assert.ok(advancedHtml.includes('id="'+id+'"'),id+' in Advanced');
 }
@@ -63,6 +63,61 @@ const header=html.slice(html.indexOf('<header class="app-header">'),html.indexOf
 assert.ok(header.includes('class="window-launchers"'));
 assert.deepEqual([...header.matchAll(/data-open="([^"]+)"/g)].map(m=>m[1]),['local','remote','transfer','logs','advanced']);
 console.log('PASS advanced settings placement and header launcher order');
+// Optional route fields must not veto independent transfer preferences.
+const portNodes=Object.fromEntries(['advancedApply','advancedNotice','secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser','proxyPassword'].map(id=>[id,{value:'',textContent:'',valid:true,checkValidity(){return this.valid;}}]));
+const portMessages=[];
+const portCtx=vm.createContext({assert,$:id=>portNodes[id],state:{protocol:'sftp',connected:false},savedProxyPassword:false,options:()=>({verify:true,autoHash:true}),validOptions:()=>true,t:k=>k,send:(action,data)=>portMessages.push({action,...data}),messages:portMessages});
+vm.runInContext(src.slice(src.indexOf("$('advancedApply').onclick=()=>{"),src.indexOf("$('advancedReset').onclick"))+`
+$('proxyKind').value='direct';$('secondaryPort').valid=false;$('proxyPort').valid=false;
+$('advancedApply').onclick();
+assert.equal(messages.length,1);assert.equal(messages[0].secondaryHost,'');assert.equal(messages[0].secondaryPort,22);assert.equal(messages[0].proxyPort,1080);
+$('secondaryHost').value='   ';$('advancedApply').onclick();assert.equal(messages.length,2);
+$('secondaryHost').value='secondary.invalid';$('advancedApply').onclick();assert.equal(messages.length,2);
+$('secondaryPort').valid=true;$('advancedApply').onclick();assert.equal(messages[2].secondaryPort,22);
+$('secondaryPort').value='2022';$('advancedApply').onclick();assert.equal(messages[3].secondaryPort,2022);
+$('proxyKind').value='socks5';$('proxyHost').value='proxy.invalid';$('advancedApply').onclick();assert.equal(messages.length,4);
+$('proxyPort').valid=true;$('proxyPort').value='1080';$('advancedApply').onclick();assert.equal(messages.length,5);
+state.protocol='smb';$('secondaryPort').valid=false;$('proxyPort').valid=false;$('advancedApply').onclick();assert.equal(messages.length,6);
+state.protocol='sftp';state.connected=true;$('advancedApply').onclick();assert.equal(messages.length,7);
+`,portCtx);
+console.log('PASS optional secondary SFTP and inactive proxy port saving');
+
+const strategyCtx=vm.createContext({assert});
+vm.runInContext(src.slice(src.indexOf('function verificationMode('),src.indexOf('function applyOptions('))+`
+for(const mode of ['off','readback','server','auto'])assert.equal(verificationMode(verificationFlags(mode)),mode);
+assert.equal(verificationMode({verify:true,serverHash:true}),'server');
+assert.equal(verificationMode({verify:false,serverHash:true}),'off');
+`,strategyCtx);
+const verifyNodes=Object.fromEntries(['verificationProgress','verificationBar','verificationLabel','verificationPercent'].map(id=>[id,{removeAttribute(k){delete this[k];}}]));
+const verifyCtx=vm.createContext({assert,$:id=>verifyNodes[id],t:(k,...args)=>k.replace(/\{(\d+)\}/g,(_,i)=>args[i])});
+vm.runInContext(src.slice(src.indexOf('function renderVerification('),src.indexOf('function renderStats('))+`
+renderVerification({kind:'local',done:5,total:10});assert.equal($('verificationBar').value,50);assert.equal($('verificationProgress').hidden,false);
+renderVerification({kind:'server',done:0,total:10});assert.equal($('verificationBar').value,undefined);
+renderVerification({kind:'readback',done:12,total:10});assert.equal($('verificationBar').value,100);
+renderVerification({kind:'batch',done:2,total:4});assert.equal($('verificationPercent').textContent,'2 / 4 個 Worker');
+renderVerification(null);assert.equal($('verificationProgress').hidden,true);
+`,verifyCtx);
+console.log('PASS verification strategy migration and independent progress states');
+
+assert.equal((html.match(/id="savedProfile"/g)||[]).length,1);
+assert.match(html,/<button id="forget"[^>]*>刪除所選連線/);
+assert.ok(src.includes("profileId:$('savedProfile').value"));
+assert.ok(src.includes("case 'profiles':if(nativeWindow==='connection')renderProfiles(data)"));
+assert.ok(!src.includes("option.innerHTML"));
+const profileNodes={savedProfile:{value:'',replaceChildren(...children){this.children=children;}}};
+const profileCtx=vm.createContext({assert,profileItems:[],t:k=>k,update:()=>{},document:{createElement:()=>({})},$:id=>profileNodes[id]});
+vm.runInContext(src.slice(src.indexOf('function renderProfiles('),src.indexOf('function resetProfile(')),profileCtx);
+vm.runInContext(`
+renderProfiles({selectedId:'id2',items:[{id:'id1',protocol:'sftp',host:'one.invalid',port:2022,user:'alice',root:''},{id:'id2',protocol:'sftp',host:'2001:db8::1',port:2023,user:'<img>',root:''}]});
+assert.equal($('savedProfile').children.length,3);
+assert.equal($('savedProfile').children[2].textContent,'SFTP · <img>@[2001:db8::1]:2023');
+assert.equal($('savedProfile').value,'id2');
+renderProfiles({selectedId:'',items:[{id:'id1',protocol:'sftp',host:'one.invalid',port:2022,user:'alice',root:''}]});
+assert.equal($('savedProfile').children.length,2);
+assert.equal($('savedProfile').value,'');
+`,profileCtx);
+console.log('PASS saved profile list, host/port labels and literal rendering');
+
 
 // Execute the actual pure functions from app.js in isolation (not a browser/WebView test).
 const extract=(start,end)=>src.slice(src.indexOf(start),src.indexOf(end));
@@ -250,7 +305,7 @@ setTransferView('invalid');assert.equal(view.dataset.view,'table');
 console.log('PASS four mutually exclusive transfer views, live worker updates and stale-row removal');
 const controlNodes=new Map(['resetConnections','skipVerification','speed','progress','percent'].map(id=>[id,{disabled:true,textContent:''}]));
 const controlMessages=[];
-const controlCtx=vm.createContext({assert,$:id=>controlNodes.get(id),send:(action,data)=>controlMessages.push({action,...data}),messages:controlMessages,t:k=>k,statusText:k=>k,renderTraffic:()=>{},renderWorkerRows:()=>{}});
+const controlCtx=vm.createContext({assert,$:id=>controlNodes.get(id),send:(action,data)=>controlMessages.push({action,...data}),messages:controlMessages,t:k=>k,statusText:k=>k,renderTraffic:()=>{},renderWorkerRows:()=>{},renderVerification:()=>{},renderPaths:()=>{}});
 vm.runInContext('let lastStats=null;'+extract('let skipArmed=null;','function setTransferView(')+extract('function renderStats(','bridge?.addEventListener')+`
 const packet=(controlId,canReset,canSkip)=>({controlId,canReset,canSkip,speed:0,percent:100,phase:'Validating',workers:[]});
 renderStats(packet('one',true,false));$('resetConnections').onclick();
@@ -274,3 +329,26 @@ state={cancellable:true,cancelId:'next',directUrlActive:true};requestCancel(true
 state={cancellable:true,cancelId:null};requestCancel(false);assert.equal(messages.length,2);
 `,cancelCtx);
 console.log('PASS Cancel operation identity and direct URL guard');
+
+const routeNode={hidden:true,textContent:''};
+const routeCtx=vm.createContext({assert,$:()=>routeNode,t:(k,...v)=>k.replace(/\{(\d+)\}/g,(_,i)=>v[i]),node:routeNode});
+vm.runInContext(extract('function renderPaths(','function renderStats(')+`
+renderPaths([{id:1,active:5,speed:42.5},{id:2,active:2,speed:10}]);
+assert.equal(node.hidden,false);assert.ok(node.textContent.includes('42.50'));assert.ok(node.textContent.includes('P2'));
+renderPaths(null);assert.equal(node.hidden,true);assert.equal(node.textContent,'');
+`,routeCtx);
+assert.ok(html.includes('id="pathStats" hidden'));
+console.log('PASS endpoint telemetry and clearing between jobs');
+
+const netNodes=Object.fromEntries(['networkDiscover','networkProbe','networkSummary','networkResults'].map(k=>[k,{hidden:false,textContent:'',disabled:false}]));
+const netCtx=vm.createContext({assert,$:id=>netNodes[id],state:{busy:false,networkProbeAvailable:false},nativeWindow:'advanced',lastNetworkDiagnostics:null,messages:[],send:(...x)=>{} ,t:(k,...args)=>k.replace(/\{(\d+)\}/g,(_,i)=>args[i])});
+vm.runInContext(extract('function updateNetworkButtons(','function renderPaths(')+`
+updateNetworkButtons();assert.equal($('networkDiscover').disabled,false);assert.equal($('networkProbe').disabled,true);
+state.networkProbeAvailable=true;updateNetworkButtons();assert.equal($('networkProbe').disabled,false);
+const a={candidate:true,family:6,prefixGroup:'2001:db8::/64',interfaceName:'<img src=x>',interfaceIndex:24,interfaceUp:true,ip:'2001:db8::2',prefixLength:128,kind:'ipv6-global',state:'Preferred',origin:'RouterAdvertisement',gateways:[]};
+renderNetworkDiagnostics({inventory:{addresses:[a],unreadableInterfaces:0},report:{results:[{source:a.ip,target:'P1',destination:'2001:db8::3',port:2022,status:'Connected',milliseconds:32}],unresolved:[]}});
+assert.ok($('networkResults').textContent.includes('<img src=x>'));assert.ok($('networkResults').textContent.includes('32.0 ms'));
+renderNetworkDiagnostics({error:'cancelled'});assert.equal($('networkResults').hidden,true);assert.equal($('networkResults').textContent,'');
+`,netCtx);
+assert.match(html,/<details[^>]*id="networkPanel"/);
+console.log('PASS read-only network diagnostics controls and literal rendering');

@@ -38,12 +38,15 @@ internal sealed partial class MainForm
             cts.Token.ThrowIfCancellationRequested();
             using var save=new SaveFileDialog{Title=I18n.T("從 URL 下載"),FileName=session.Name,AddExtension=false,
                 CheckPathExists=true,ValidateNames=true,OverwritePrompt=false,RestoreDirectory=true,Filter=I18n.T("所有檔案")+" (*.*)|*.*"};
-            if(Directory.Exists(localDir))save.InitialDirectory=localDir;
+            if(DialogDirectory(false) is {} initial)save.InitialDirectory=initial;
             IWin32Window owner=windows.TryGetValue("url",out var urlWindow)&&urlWindow.Form.Visible?urlWindow.Form:this;
             if(save.ShowDialog(owner)!=DialogResult.OK)return;
             string dest=Path.GetFullPath(save.FileName);
             if(IsExportCachePath(dest)||!SafeWindowsName(Path.GetFileName(dest))||FolderTransfer.LocalExists(dest))throw new HttpDirectDownload.Rejected(I18n.T("目的檔案已存在或檔名不安全。"));
             cts.Token.ThrowIfCancellationRequested();
+            string parent=Path.GetDirectoryName(dest)!;
+            FolderTransfer.CheckLocal(parent,true);
+            RememberDialogDirectory(parent,false);
             if(!backgrounded&&(!windows.TryGetValue("transfer",out var w)||!w.Form.Visible))await Toggle("transfer");
             To("url",Pack("urlAccepted",new{}));
             st=new TransferState(session.Ranged?workerCount:1);transfer=st;previous=new long[st.Workers.Length];lastStates=new string[st.Workers.Length];lastTick=System.Diagnostics.Stopwatch.GetTimestamp();lastPhase="";

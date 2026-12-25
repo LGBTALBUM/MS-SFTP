@@ -53,7 +53,7 @@ internal static class SafeMove
         int delete=1;
         if(!SetFileInformationByHandle(handle,4,ref delete,4))throw new Win32Exception(Marshal.GetLastWin32Error());
     }
-    internal static void RenameManagement(SafeFileHandle handle,string destination)
+    internal static void RenameManagement(SafeFileHandle handle,string destination,bool replaceExisting=false)
     {
         byte[] bytes=Encoding.Unicode.GetBytes(destination);
         int rootOffset=IntPtr.Size==8?8:4, lengthOffset=rootOffset+IntPtr.Size, nameOffset=lengthOffset+4;
@@ -61,6 +61,7 @@ internal static class SafeMove
         IntPtr native=Marshal.AllocHGlobal(size);
         try{
             Marshal.Copy(new byte[size],0,native,size);
+            Marshal.WriteByte(native,0,replaceExisting?(byte)1:(byte)0);
             Marshal.WriteInt32(native,lengthOffset,bytes.Length);
             Marshal.Copy(bytes,0,native+nameOffset,bytes.Length);
             if(!SetFileInfo(handle,3,native,(uint)size))throw new Win32Exception(Marshal.GetLastWin32Error());

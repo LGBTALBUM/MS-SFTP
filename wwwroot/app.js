@@ -5,9 +5,9 @@ const nativeWindow=new URLSearchParams(location.search).get('window')||'connecti
 document.body.dataset.native=nativeWindow;
 for(const el of document.querySelectorAll('[data-window]'))el.hidden=el.dataset.window!==nativeWindow;
 let state={busy:false,connected:false,cancellable:false,protocol:'sftp',directUrlActive:false}, drag=null, dragToken='';
-let directHasProxy=false,lastPreviewStatus='';
+let directHasProxy=false,lastPreviewStatus='',lastNetworkDiagnostics=null;
 let previewZoom={kind:'',percent:100,width:0,height:0};
-let locale='zh-TW', strings={}, lastStats=null, hasJob=false, lastNotice='', savedPassword=false, savedProxyPassword=false;
+let locale='zh-TW', strings={}, lastStats=null, hasJob=false, lastNotice='', savedPassword=false, savedProxyPassword=false, profileItems=[];
 document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
 const staticText=[], staticAttrs=[];
 const walker=document.createTreeWalker(document.getElementById('root'),NodeFilter.SHOW_TEXT);
@@ -27,45 +27,75 @@ function applyLanguage(data){locale=data.locale;strings=data.strings;document.do
   for(const [value,key] of [['system','跟隨系統'],['light','淺色'],['dark','深色']])$('themeMode').querySelector('option[value='+value+']').textContent=t(key);
   $('directHash').placeholder=t('選填');
   for(const side of ['local','remote']){const hint=$(side+'Pane').querySelector('.drop-hint');hint.textContent=t(side==='local'?'拖入遠端檔案以下載 · 保留來源':'拖入本機列表或檔案總管以上傳 · Shift 確認移動');delete hint.dataset.defaultText;$(side+'Count').textContent=t('{0} 項',panes[side].entries.length);if(panes[side].entries.length){const p=panes[side],anchor=p.anchor===null?null:p.entries[p.anchor]?.path;p.entries=sortedEntries(p.entries,p.sort,p.descending);p.anchor=anchor===null?null:p.entries.findIndex(e=>e.path===anchor);if(p.anchor===-1)p.anchor=null;drawRows(side);}}
-  if(!hasJob)$('job').textContent=t('尚無傳輸任務');if(lastStats)renderStats(lastStats);if(lastNotice==='invalidOptions')$('notice').textContent=t('請檢查 Port、連線數與 Chunk 大小。');passwordHint();protocolUI();update();renderCache();if(nativeWindow==='preview'&&lastPreviewStatus)$('previewStatus').textContent=t(lastPreviewStatus);
+  if(!hasJob)$('job').textContent=t('尚無傳輸任務');if(lastStats)renderStats(lastStats);if(lastNetworkDiagnostics)renderNetworkDiagnostics(lastNetworkDiagnostics);if(lastNotice==='invalidOptions')$('notice').textContent=t('請檢查 Port、連線數與 Chunk 大小。');passwordHint();if(nativeWindow==='connection')renderProfiles({items:profileItems,selectedId:$('savedProfile').value});protocolUI();update();renderCache();if(nativeWindow==='preview'&&lastPreviewStatus)$('previewStatus').textContent=t(lastPreviewStatus);
 }
 $('locale').onchange=()=>send('language',{locale:$('locale').value});
 const protocolPorts={sftp:22,smb:445,ftp:21,ftps:21,https:443,http:80};
-function proxyUI(){const smb=$('protocol').value==='smb',kind=$('proxyKind').value;if(smb&&kind!=='direct'){$('proxyKind').value='direct';clearProxySecrets();}const active=!smb&&$('proxyKind').value!=='direct';$('proxyFields').hidden=!active;$('proxyKind').options[0].textContent=t('直接連線');$('proxyHint').textContent=smb?t('SMB 由 Windows 網路堆疊管理。'):active?t('所有檔案連線均使用所選 Proxy；失敗不會改為直連。'):t('不使用 Proxy');$('proxyPassword').placeholder=savedProxyPassword?t('已儲存的密碼'):'';$('proxyKind').disabled=smb||state.busy||state.connected;for(const id of ['proxyHost','proxyPort','proxyUser','proxyPassword'])$(id).disabled=!active||state.busy||state.connected;}
+function proxyUI(){const smb=$('protocol').value==='smb';const active=!smb&&$('proxyKind').value!=='direct';$('proxyFields').hidden=!active;$('proxyKind').options[0].textContent=t('直接連線');$('proxyHint').textContent=smb?t('SMB 由 Windows 網路堆疊管理。'):active?t('所有檔案連線均使用所選 Proxy；失敗不會改為直連。'):t('不使用 Proxy');$('proxyPassword').placeholder=savedProxyPassword?t('已儲存的密碼'):'';$('proxyKind').disabled=smb||state.busy||state.connected;for(const id of ['proxyHost','proxyPort','proxyUser','proxyPassword'])$(id).disabled=!active||state.busy||state.connected;}
 function clearProxySecrets(){savedProxyPassword=false;$('proxyPassword').value='';$('proxyPassword').placeholder='';}
 $('proxyKind').onchange=()=>{if(savedPassword)clearSavedPassword();clearProxySecrets();$('proxyPort').value=$('proxyKind').value==='http'?8080:1080;proxyUI();};
 for(const id of ['proxyHost','proxyPort','proxyUser'])for(const ev of ['input','change'])$(id).addEventListener(ev,()=>{if(savedPassword)clearSavedPassword();clearProxySecrets();});
 $('proxyPassword').addEventListener('input',()=>{savedProxyPassword=false;proxyUI();});
 function keyUI(){const enabled=$('protocol').value==='sftp'&&$('keyAuth').checked;$('keyFields').hidden=$('protocol').value!=='sftp';$('keyPathLabel').hidden=$('chooseKey').hidden=!enabled;$('keyAuth').disabled=state.busy||state.connected;for(const id of ['keyPath','chooseKey'])$(id).disabled=!enabled||state.busy||state.connected;$('passwordLabel').textContent=enabled?t('私鑰通行片語（選填）'):'Password';}
-function protocolUI(){const p=$('protocol').value;$('secondaryGroup').hidden=p!=='sftp';$('proxyGroup').hidden=p==='smb';$('secondaryFields').hidden=p!=='sftp';$('rootLabel').hidden=p==='sftp';$('remoteRoot').placeholder=p==='smb'?t('共享名稱，例如 Backup'):'/';$('protocolHint').textContent=p==='sftp'?t('獨立 TCP · 系統自動選路'):['http','https'].includes(p)?t('WebDAV 小檔案並行（最多 4 個）'):t('單一檔案串流 · 非 SFTP 多連線');proxyUI();keyUI();}
+function protocolUI(){const p=$('protocol').value;$('secondaryGroup').hidden=p!=='sftp';$('proxyGroup').hidden=p==='smb';$('secondaryFields').hidden=p!=='sftp';$('rootLabel').hidden=p==='sftp';$('remoteRoot').placeholder=p==='smb'?t('共享名稱，例如 Backup'):'/';$('protocolHint').textContent=p==='sftp'?t('獨立 TCP · 端點自動調度'):['http','https'].includes(p)?t('WebDAV 小檔案並行（最多 4 個）'):t('單一檔案串流 · 非 SFTP 多連線');proxyUI();keyUI();}
 $('protocol').onchange=()=>{$('port').value=protocolPorts[$('protocol').value];$('remoteRoot').value='';if(nativeWindow==='connection')send('draftProtocol',{protocol:$('protocol').value});protocolUI();update();};
 for(const el of document.querySelectorAll('[data-open]'))el.onclick=()=>send('toggle',{window:el.dataset.open});
-$('forget').onclick=()=>send('forget');
+function renderProfiles(data){
+  profileItems=Array.isArray(data.items)?data.items:[];
+  const select=$('savedProfile');const empty=document.createElement('option');empty.value='';empty.textContent=t('新增連線');
+  const entries=profileItems.map(p=>{const option=document.createElement('option');option.value=p.id;
+    const host=p.host.includes(':')?'['+p.host+']':p.host;
+    option.textContent=p.protocol.toUpperCase()+' · '+p.user+'@'+host+':'+p.port+(p.root&&p.protocol!=='sftp'?' · '+p.root:'');return option;});
+  select.replaceChildren(empty,...entries);select.value=data.selectedId||'';update();
+}
+function resetProfile(){
+  $('savedProfile').value='';$('protocol').value='sftp';$('port').value=22;
+  for(const id of ['host','user','remoteRoot','keyPath'])$(id).value='';
+  $('keyAuth').checked=false;$('remember').checked=true;clearSavedPassword();
+  $('notice').textContent='';protocolUI();update();
+}
+$('savedProfile').onchange=()=>{if(state.busy||state.connected)return;clearSavedPassword();send('selectProfile',{profileId:$('savedProfile').value});update();};
+$('forget').onclick=()=>{if(!state.busy&&!state.connected&&$('savedProfile').value)send('forget',{profileId:$('savedProfile').value});};
 $('downloadUrl').onclick=()=>{if(!state.busy||state.directUrlActive)send('downloadUrl');};
 function passwordHint(){$('password').placeholder=savedPassword?t('已儲存的密碼') : '';}
 function clearSavedPassword() { savedPassword=false; $('password').value=''; passwordHint(); }
-for(const id of ['host','port','user','remoteRoot','protocol','secondaryHost','secondaryPort'])for(const ev of ['input','change'])$(id).addEventListener(ev,()=>{clearSavedPassword();if(savedProxyPassword)clearProxySecrets();});
+for(const id of ['host','port','user','remoteRoot','protocol','secondaryHost','secondaryPort'])for(const ev of ['input','change'])$(id).addEventListener(ev,()=>{clearSavedPassword();if(nativeWindow==='connection'){$('savedProfile').value='';update();}if(savedProxyPassword)clearProxySecrets();});
 $('password').addEventListener('input',()=>{savedPassword=false;passwordHint();});
-for(const id of ['keyAuth','keyPath'])for(const ev of ['input','change'])$(id).addEventListener(ev,()=>{clearSavedPassword();if(savedProxyPassword)clearProxySecrets();keyUI();});
+for(const id of ['keyAuth','keyPath'])for(const ev of ['input','change'])$(id).addEventListener(ev,()=>{clearSavedPassword();if(nativeWindow==='connection'){$('savedProfile').value='';update();}if(savedProxyPassword)clearProxySecrets();keyUI();});
 $('chooseKey').onclick=()=>send('chooseKey');
-function applyOptions(o){for(const id of ['up','down','chunk'])$(id).value=o[id];for(const id of ['verify','adaptive','serverHash','resume','pack'])$(id).checked=o[id]===true;}
+function verificationMode(o){return !o.verify?'off':!o.serverHash?'readback':o.autoHash?'auto':'server';}
+function verificationFlags(mode){return {verify:mode!=='off',serverHash:mode==='server'||mode==='auto',autoHash:mode==='auto'};}
+function applyOptions(o){for(const id of ['up','down','chunk'])$(id).value=o[id];for(const id of ['adaptive','resume','pack'])$(id).checked=o[id]===true;$('verificationMode').value=verificationMode(o);}
 $('advancedApply').onclick=()=>{
   const p=state.protocol;
-  if(!validOptions()||(p==='sftp'&&(!$('secondaryPort').checkValidity()||!$('secondaryPort').value))){$('advancedNotice').textContent=t('請檢查 Port、連線數與 Chunk 大小。');return;}
-  if(p!=='smb'&&$('proxyKind').value!=='direct'&&(!$('proxyPort').checkValidity()||!$('proxyPort').value||!$('proxyHost').value.trim())){$('advancedNotice').textContent=t('Proxy Host 或 Port 不合法。');return;}
-  send('advancedApply',{secondaryHost:$('secondaryHost').value,secondaryPort:Number($('secondaryPort').value)||22,proxyKind:$('proxyKind').value,proxyHost:$('proxyHost').value,proxyPort:Number($('proxyPort').value)||1080,proxyUser:$('proxyUser').value,proxyPassword:$('proxyPassword').value,keepProxyPassword:savedProxyPassword&&!$('proxyPassword').value,...options()});
+  const secondaryHost=$('secondaryHost').value.trim(),secondaryPort=$('secondaryPort');
+  const proxyKind=$('proxyKind').value,proxyPort=$('proxyPort');
+  const secondaryActive=p==='sftp'&&secondaryHost!=='';
+  const proxyActive=p!=='smb'&&proxyKind!=='direct';
+  // An inactive route must never block saving independent transfer preferences.
+  // Blank active SFTP port means 22; an explicitly malformed number is rejected.
+  if(!validOptions()||(!state.connected&&secondaryActive&&!secondaryPort.checkValidity())){$('advancedNotice').textContent=t('請檢查 Port、連線數與 Chunk 大小。');return;}
+  if(!state.connected&&proxyActive&&(!proxyPort.checkValidity()||!proxyPort.value||!$('proxyHost').value.trim())){$('advancedNotice').textContent=t('Proxy Host 或 Port 不合法。');return;}
+  send('advancedApply',{secondaryHost:secondaryActive?secondaryHost:'',secondaryPort:secondaryActive&&secondaryPort.value!==''?Number(secondaryPort.value):22,proxyKind,proxyHost:$('proxyHost').value,proxyPort:proxyActive&&proxyPort.value!==''?Number(proxyPort.value):1080,proxyUser:$('proxyUser').value,proxyPassword:$('proxyPassword').value,keepProxyPassword:savedProxyPassword&&!$('proxyPassword').value,...options()});
 };
 $('advancedReset').onclick=()=>send('advancedReset');
-for(const id of ['up','down','chunk','verify','adaptive','serverHash','resume','pack','secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser','proxyPassword'])$(id).addEventListener('input',()=>{$('advancedNotice').textContent='';});
+$('networkDiscover').onclick=()=>requestNetworkDiagnostics(false);
+$('networkProbe').onclick=()=>requestNetworkDiagnostics(true);
+$('networkSwitchName').oninput=()=>{if(!state.networkAdapterNoExternal&&state.networkAdapterBlockedSwitch&&state.networkAdapterBlockedSwitch!==$('networkSwitchName').value.trim())$('networkAdapterStatus').textContent='';updateNetworkButtons();};
+$('networkAdapterStart').onclick=()=>{if(nativeWindow==='advanced'&&!state.busy&&!state.networkAdapterNoExternal&&$('networkSwitchName').value.trim()&&state.networkAdapterBlockedSwitch!==$('networkSwitchName').value.trim())send('networkAdapterStart',{switchName:$('networkSwitchName').value.trim()});};
+$('networkAdapterStop').onclick=()=>{if(nativeWindow==='advanced'&&!state.busy&&state.networkAdapterActive)send('networkAdapterStop');};
+$('networkAdapterCleanup').onclick=()=>{if(nativeWindow==='advanced'&&!state.busy&&(state.networkAdapterStale||0)>0)send('networkAdapterCleanup');};
+
+for(const id of ['up','down','chunk','verificationMode','adaptive','resume','pack','secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser','proxyPassword'])$(id).addEventListener('input',()=>{$('advancedNotice').textContent='';});
 function send(action,extra={}){bridge?.postMessage({action,...extra});}
-function options(){return {up:Number($('up').value),down:Number($('down').value),chunk:Number($('chunk').value),verify:$('verify').checked,adaptive:$('adaptive').checked,serverHash:$('serverHash').checked,resume:$('resume').checked,pack:$('pack').checked};}
+function options(){return {up:Number($('up').value),down:Number($('down').value),chunk:Number($('chunk').value),...verificationFlags($('verificationMode').value),adaptive:$('adaptive').checked,resume:$('resume').checked,pack:$('pack').checked};}
 function validOptions(){return ['up','down','chunk'].every(id=>$(id).checkValidity()&&$(id).value!=='');}
 function transfer(side,paths=[...panes[side].selected],token=null,move=false){if(state.busy||!state.connected||!paths.length)return;send(side==='local'?'upload':'download',{paths,...(token?{dragToken:token,move:!!move}:{})});}
 let logFollow=true; const logLines=[];
 $('log').addEventListener('scroll',()=>{const el=$('log');if(el.clientHeight)logFollow=el.scrollHeight-el.scrollTop-el.clientHeight<24;});
 window.addEventListener('ms-sftp-log-shown',()=>{const el=$('log');if(logFollow)el.scrollTop=el.scrollHeight;});
 function appendLog(message,level='info',time=new Date().toLocaleTimeString('en-GB'),label=null){const log=$('log'), visible=log.clientHeight>0;const bottom=visible?log.scrollHeight-log.scrollTop-log.clientHeight<24:logFollow;const start=log.selectionStart,end=log.selectionEnd,top=log.scrollTop;const selecting=document.activeElement===log&&start!==end;logFollow=bottom&&!selecting;const line=`[${time}] [${label??t(level.toUpperCase())}] ${message}\n`;logLines.push(line);let removed=0;while(logLines.length>5000)removed+=logLines.shift().length;log.value=(removed?log.value.slice(removed):log.value)+line;if(visible){if(logFollow)log.scrollTop=log.scrollHeight;else{if(selecting)log.setSelectionRange(Math.max(0,start-removed),Math.max(0,end-removed));log.scrollTop=top;}}}
-function update(){updateManagement();updateQuickLook();updateDirect();$('downloadUrl').disabled=state.busy&&!state.directUrlActive;$('advancedApply').disabled=$('advancedReset').disabled=state.busy;for(const id of ['host','port','user','password','connect','protocol','remoteRoot','remember','secondaryHost','secondaryPort'])$(id).disabled=state.busy||state.connected;$('disconnect').disabled=state.busy||!state.connected;for(const id of ['localGo','localPath','up','down','chunk','verify','adaptive','serverHash','resume','pack'])$(id).disabled=state.busy;for(const id of ['remoteGo','remotePath'])$(id).disabled=state.busy||!state.connected;$('cancel').disabled=!state.cancellable;for(const id of ['up','down','chunk'])$(id).disabled=state.busy||!['sftp','http','https'].includes($('protocol').value);for(const id of ['adaptive','resume','pack'])$(id).disabled=state.busy||$('protocol').value!=='sftp';$('forget').disabled=state.busy||state.connected;$('locale').disabled=state.busy;for(const [side,id] of [['local','upload'],['remote','download']])$(id).disabled=state.busy||!state.connected||!panes[side].selected.size;for(const side of ['local','remote']){const folders=panes[side].entries.some(e=>e.directory&&panes[side].selected.has(e.path));$(side==='local'?'upload':'download').title=folders?t('資料夾僅透過程式內上傳或下載；不支援 Explorer 拖出。'):t(side==='local'?'上傳 →':'下載');}$('remoteUpload').disabled=state.busy||!state.connected;$('connection').textContent=state.connected?(state.busy?t('處理中'):t('已連線')):(state.busy?t('連線中…'):t('未連線'));$('connection').classList.toggle('online',state.connected);for(const side of ['local','remote'])for(const row of $(side+'Rows').rows){const entry=panes[side].entries[row.sectionRowIndex];if(entry)row.draggable=transferable(entry);}proxyUI();keyUI();}
+function update(){updateNetworkButtons();updateManagement();updateQuickLook();updateDirect();$('downloadUrl').disabled=state.busy&&!state.directUrlActive;$('advancedApply').disabled=$('advancedReset').disabled=state.busy;for(const id of ['host','port','user','password','connect','protocol','remoteRoot','remember','secondaryHost','secondaryPort'])$(id).disabled=state.busy||state.connected;$('disconnect').disabled=state.busy||!state.connected;for(const id of ['localGo','localPath','up','down','chunk','verificationMode','adaptive','resume','pack'])$(id).disabled=state.busy;for(const id of ['remoteGo','remotePath'])$(id).disabled=state.busy||!state.connected;$('cancel').disabled=!state.cancellable;for(const id of ['up','down','chunk'])$(id).disabled=state.busy||!['sftp','http','https'].includes($('protocol').value);for(const id of ['adaptive','resume','pack'])$(id).disabled=state.busy||$('protocol').value!=='sftp';$('savedProfile').disabled=state.busy||state.connected;$('forget').disabled=state.busy||state.connected||!$('savedProfile').value;$('locale').disabled=state.busy;for(const [side,id] of [['local','upload'],['remote','download']])$(id).disabled=state.busy||!state.connected||!panes[side].selected.size;for(const side of ['local','remote']){const folders=panes[side].entries.some(e=>e.directory&&panes[side].selected.has(e.path));$(side==='local'?'upload':'download').title=folders?t('資料夾僅透過程式內上傳或下載；不支援 Explorer 拖出。'):t(side==='local'?'上傳 →':'下載');}$('remoteUpload').disabled=state.busy||!state.connected;$('connection').textContent=state.connected?(state.busy?t('處理中'):t('已連線')):(state.busy?t('連線中…'):t('未連線'));$('connection').classList.toggle('online',state.connected);for(const side of ['local','remote'])for(const row of $(side+'Rows').rows){const entry=panes[side].entries[row.sectionRowIndex];if(entry)row.draggable=transferable(entry);}proxyUI();keyUI();}
 let cacheStatus=null;
 function renderCache(data=cacheStatus){cacheStatus=data;if(!data||data.unavailable){$('cacheUsage').textContent=t('暫存狀態無法取得');$('cacheAvailable').textContent='';$('cacheMeter').removeAttribute('value');return;}$('cacheUsage').textContent=t('{0} / {1}',fmt(data.used),fmt(data.limit));$('cacheAvailable').textContent=t('可用 {0}',fmt(data.available));$('cacheMeter').value=Math.min(100,data.used/data.limit*100);}
 function fmt(n){if(n<0)return '—';if(n<1024)return `${n} B`;const units=['KiB','MiB','GiB','TiB'];let i=-1;do{n/=1024;i++;}while(n>=1024&&i<3);return `${n.toFixed(1)} ${units[i]}`;}
@@ -141,7 +171,7 @@ if(nativeWindow==='remote'){
 for(const side of ['local','remote']){setupDrop(side);$(side+'Go').onclick=()=>send(side,{path:$(side+'Path').value});$(side+'Path').onkeydown=e=>{if(e.key==='Enter')$(side+'Go').click();};}window.addEventListener('dragover',e=>e.preventDefault());window.addEventListener('drop',e=>e.preventDefault());$('connect').onclick=()=>{
   if(!$('port').checkValidity()||!$('port').value){$('notice').textContent=t('請檢查 Port、連線數與 Chunk 大小。');return;}
   if($('protocol').value==='sftp'&&$('keyAuth').checked&&!$('keyPath').value.trim()){$('notice').textContent=t('請選擇本機 SSH 私鑰檔案。');return;}
-  send('connect',{keyMode:$('protocol').value==='sftp'&&$('keyAuth').checked,keyPath:$('protocol').value==='sftp'&&$('keyAuth').checked?$('keyPath').value:'',host:$('host').value,port:Number($('port').value),user:$('user').value,password:$('password').value,useSavedPassword:savedPassword&&!$('password').value,protocol:$('protocol').value,root:$('remoteRoot').value,remember:$('remember').checked});
+  send('connect',{keyMode:$('protocol').value==='sftp'&&$('keyAuth').checked,keyPath:$('protocol').value==='sftp'&&$('keyAuth').checked?$('keyPath').value:'',host:$('host').value,port:Number($('port').value),user:$('user').value,password:$('password').value,useSavedPassword:savedPassword&&!$('password').value,profileId:$('savedProfile').value,protocol:$('protocol').value,root:$('remoteRoot').value,remember:$('remember').checked});
   lastNotice='';$('notice').textContent='';
 };$('password').onkeydown=e=>{if(e.key==='Enter')$('connect').click();};$('disconnect').onclick=()=>send('disconnect');$('upload').onclick=()=>transfer('local');$('download').onclick=()=>{if(!state.busy&&state.connected&&panes.remote.selected.size)send('saveDownload',{paths:[...panes.remote.selected]});};$('cancel').onclick=()=>requestCancel(false);
 function renderTraffic(data){const el=$('trafficStats');el.hidden=!data;if(!data){el.textContent='';return;}el.textContent=t('本檔資料：↑ {0} · ↓ {1} · 驗證 ↓ {2} · 重試 {3} 次（資料 {4}）',fmt(data.upload),fmt(data.download),fmt(data.verification),data.retries,fmt(data.retryBytes))+'\n'+t('本次程式工作階段：↑ {0} · ↓ {1}（含驗證 {2}）',fmt(data.sessionUp),fmt(data.sessionDown+data.sessionVerify),fmt(data.sessionVerify));}
@@ -175,18 +205,78 @@ function renderWorkerRows(workers){
   const labels=['Worker','速率 (MiB/s)','已傳輸 (MiB)','狀態'].map(x=>t(x));
   workers.forEach((w,i)=>{
     const cells=body.rows[i].cells;
-    [String(w.id).padStart(2,'0'),w.speed.toFixed(2),(w.bytes/1048576).toFixed(2),statusText(w.status)].forEach((v,j)=>{
+    [String(w.id).padStart(2,'0')+([1,2].includes(w.path)?' · P'+w.path:''),w.speed.toFixed(2),(w.bytes/1048576).toFixed(2),statusText(w.status)].forEach((v,j)=>{
       cells[j].textContent=v;cells[j].dataset.label=labels[j];cells[j].title=v;
     });
     cells[1].style.setProperty('--worker-rate', (peak>0?Math.max(0,Math.min(100,w.speed/peak*100)):0)+'%');
   });
 }
-function renderStats(data){lastStats=data;
+function renderVerification(data){
+  const el=$('verificationProgress'),bar=$('verificationBar');
+  el.hidden=!data;if(!data)return;
+  const keys={local:'本機 SHA-256 計算',readback:'遠端完整回讀驗證',server:'等待伺服器端 SHA-256',batch:'小檔案驗證中'};
+  $('verificationLabel').textContent=t(keys[data.kind]||'SHA-256 驗證');
+  if(data.kind==='server'||data.kind==='batch'){
+    bar.removeAttribute('value');
+    $('verificationPercent').textContent=data.kind==='batch'?t('{0} / {1} 個 Worker',data.done,data.total):'';
+  }else{
+    const pct=data.total>0?Math.max(0,Math.min(100,data.done/data.total*100)):0;
+    bar.value=pct;$('verificationPercent').textContent=pct.toFixed(1)+'%';
+  }
+}
+function updateNetworkButtons(){
+  const adapterStatus=$('networkAdapterStatus');
+  if(adapterStatus&&(state.networkAdapterNoExternal||state.networkAdapterBlockedSwitch===$('networkSwitchName')?.value.trim())&&state.networkAdapterBlockedMessage)adapterStatus.textContent=t(state.networkAdapterBlockedMessage);
+  if(adapterStatus&&!adapterStatus.textContent){
+    if(state.networkAdapterActive)adapterStatus.textContent=t('臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。');
+    else if(state.networkAdapterOwnedElsewhere)adapterStatus.textContent=t('目前有另一個 MS-SFTP 程序正在使用臨時網路介面。');
+    else if((state.networkAdapterStale||0)>0)adapterStatus.textContent=t('偵測到上一輪留下的臨時介面，請先清理後再建立。');
+  }
+  $('networkDiscover').disabled=state.busy;
+  $('networkProbe').disabled=state.busy||state.networkProbeAvailable!==true;
+  const adapterStart=$('networkAdapterStart'),adapterStop=$('networkAdapterStop'),adapterCleanup=$('networkAdapterCleanup'),switchName=$('networkSwitchName');
+  if(adapterStart)adapterStart.disabled=state.busy||state.networkAdapterActive===true||state.networkAdapterOwnedElsewhere===true||(state.networkAdapterStale||0)>0||state.networkAdapterNoExternal===true||state.networkAdapterBlockedSwitch===switchName?.value.trim()||!switchName?.value.trim();
+  if(adapterStop)adapterStop.disabled=state.busy||state.networkAdapterActive!==true;
+  if(adapterCleanup)adapterCleanup.disabled=state.busy||(state.networkAdapterStale||0)===0;
+}
+function requestNetworkDiagnostics(probe){
+  if(nativeWindow!=='advanced'||state.busy||(probe&&!state.networkProbeAvailable))return;
+  lastNetworkDiagnostics=null;$('networkSummary').textContent=t('正在診斷網路…');
+  $('networkResults').hidden=true;$('networkResults').textContent='';
+  $('networkDiscover').disabled=$('networkProbe').disabled=true;
+  send(probe?'networkProbe':'networkDiscover');
+}
+function renderNetworkDiagnostics(data){
+  lastNetworkDiagnostics=data;
+  const summary=$('networkSummary'),results=$('networkResults');
+  results.hidden=true;results.textContent='';
+  if(data.error){summary.textContent=t(data.error);updateNetworkButtons();return;}
+  const inventory=data.inventory, rows=inventory.addresses||[], candidates=rows.filter(a=>a.candidate);
+  const groups=new Set(candidates.filter(a=>a.family===6).map(a=>a.prefixGroup));
+  summary.textContent=t('{0} 個候選（IPv6 {1}／IPv4 {2}）；IPv6 /64 群組 {3}',candidates.length,candidates.filter(a=>a.family===6).length,candidates.filter(a=>a.family===4).length,groups.size);
+  const lines=rows.map(a=>[a.candidate?'✓':'–',a.interfaceName+' #'+a.interfaceIndex+' ('+(a.interfaceUp?'Up':'Down')+')',a.ip+'/'+a.prefixLength,a.kind,a.state,a.origin,a.prefixGroup,...(a.gateways.length?['GW '+a.gateways.join(', ')]:[])].join(' · '));
+  if(data.capturedAt)lines.unshift(new Date(data.capturedAt).toLocaleString(locale),'');
+  if(inventory.unreadableInterfaces)lines.push(t('無法讀取 {0} 個介面。',inventory.unreadableInterfaces));
+  if(inventory.truncated)lines.push(t('結果已達顯示上限。'));
+  if(data.report){
+    lines.push('',t('TCP 探測（未驗證 WAN 或 SSH 身分）'));
+    for(const p of data.report.results)lines.push(p.source+' → '+p.target+' ['+p.destination+']:'+p.port+' · '+p.status+(p.milliseconds==null?'':' · '+p.milliseconds.toFixed(1)+' ms'));
+    if(!data.report.results.length)lines.push(t('沒有相容的來源位址與目的位址。'));
+    if(data.report.unresolved.length)lines.push(t('無法解析端點：{0}',data.report.unresolved.join(', ')));
+    if(data.report.truncated)lines.push(t('結果已達顯示上限。'));
+  }
+  results.textContent=lines.join('\n');results.hidden=false;updateNetworkButtons();
+}
+function renderPaths(paths){
+  const el=$('pathStats');el.hidden=!Array.isArray(paths)||paths.length!==2;
+  el.textContent=el.hidden?'':t('自動端點調度')+'\n'+paths.map(p=>t('{0} · {1} 個 Worker · {2} MiB/s',p.id===1?t('P1 · Primary'):t('P2 · Auxiliary'),p.active,p.speed.toFixed(2))).join('\n');
+}
+function renderStats(data){lastStats=data;renderVerification(data.verificationProgress);renderPaths(data.paths);
   if(!data.canSkip||skipArmed!==data.controlId){skipArmed=null;$('skipVerification').textContent=t('跳過驗證');}
   $('resetConnections').disabled=!data.canReset||!data.controlId;
   $('skipVerification').disabled=!data.canSkip||!data.controlId;renderTraffic(data.traffic);$('speed').textContent=`${data.speed.toFixed(2)} MiB/s · ${(data.speed*8*1048576/1e6).toFixed(1)} Mbps`;$('progress').value=data.percent;$('percent').textContent=`${data.percent.toFixed(1)}% · ${statusText(data.phase)}`;renderWorkerRows(data.workers);}
 
-bridge?.addEventListener('message',({data:{type,data}})=>{switch(type){case 'language':applyLanguage(data);break;case 'theme':applyTheme(data);break;case 'preview':if(nativeWindow==='preview')renderPreview(data);break;case 'urlOptions':if(nativeWindow==='url'){for(const [id,key] of [['directWorkers','down'],['directChunk','chunk']])$(id).value=data[key];$('directResume').checked=data.resume===true;$('directVerify').checked=data.verify===true;directHasProxy=data.hasProxy===true;updateDirect();}break;case 'urlProxy':directHasProxy=data.hasProxy===true;updateDirect();break;case 'urlNotice':$('directNotice').textContent=data.message;break;case 'urlAccepted':$('directUrl').value='';$('directHash').value='';$('directNotice').textContent='';break;case 'init':dragToken=data.dragToken;applyOptions(data.options);break;case 'advanced':if(nativeWindow==='advanced'){for(const id of ['secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser'])$(id).value=data[id];$('proxyPassword').value='';savedProxyPassword=data.hasProxyPassword===true;applyOptions(data.options);protocolUI();update();}break;case 'advancedStatus':$('advancedNotice').textContent=data.message;break;case 'clearSavedLogin':if(nativeWindow==='connection'&&savedPassword)clearSavedPassword();break;case 'keySelected':$('keyPath').value=data.path;clearSavedPassword();if(savedProxyPassword)clearProxySecrets();keyUI();break;case 'profile':if(nativeWindow==='connection'){for(const id of ['host','port','user','protocol'])$(id).value=data[id];$('remoteRoot').value=data.root;$('keyPath').value=data.keyPath||'';$('keyAuth').checked=!!data.keyPath;$('password').value='';savedPassword=data.hasSavedPassword===true;passwordHint();$('remember').checked=true;protocolUI();update();}break;case 'forgot':$('remember').checked=false;clearSavedPassword();clearProxySecrets();break;case 'notice':lastNotice='';$('notice').textContent=data.message;break;case 'windows':for(const el of document.querySelectorAll('[data-open]')){el.classList.toggle('is-open',!!data[el.dataset.open]);el.setAttribute('aria-pressed',String(!!data[el.dataset.open]));}break;case 'cache':renderCache(data);break;case 'state':state=data;if(!data.busy||!data.cancellable)clearTransferControls();if(nativeWindow==='advanced'){$('protocol').value=data.protocol;protocolUI();}update();break;case 'pane':renderPane(data);break;case 'clearPassword':clearSavedPassword();clearProxySecrets();break;case 'log':appendLog(data.message,data.level,data.time,data.label);break;case 'job':clearTransferControls();hasJob=true;lastStats=null;renderTraffic(null);$('job').textContent=`${data.up?'↑':'↓'} [${data.index}/${data.count}] ${data.name}`;$('progress').value=0;$('percent').textContent='0%';$('workers').replaceChildren();break;case 'stats':lastStats=data;renderStats(data);break;}});setupManagement();setupTransferDialogs();setupColumnResize();setupTransferViews();setupQuickLook();protocolUI();update();send('ready');
+bridge?.addEventListener('message',({data:{type,data}})=>{switch(type){case 'language':applyLanguage(data);break;case 'theme':applyTheme(data);break;case 'preview':if(nativeWindow==='preview')renderPreview(data);break;case 'urlOptions':if(nativeWindow==='url'){for(const [id,key] of [['directWorkers','down'],['directChunk','chunk']])$(id).value=data[key];$('directResume').checked=data.resume===true;$('directVerify').checked=data.verify===true;directHasProxy=data.hasProxy===true;updateDirect();}break;case 'urlProxy':directHasProxy=data.hasProxy===true;updateDirect();break;case 'urlNotice':$('directNotice').textContent=data.message;break;case 'urlAccepted':$('directUrl').value='';$('directHash').value='';$('directNotice').textContent='';break;case 'init':dragToken=data.dragToken;applyOptions(data.options);break;case 'advanced':if(nativeWindow==='advanced'){for(const id of ['secondaryHost','secondaryPort','proxyKind','proxyHost','proxyPort','proxyUser'])$(id).value=data[id];if(!data.secondaryHost)$('secondaryPort').value='';$('proxyPassword').value='';savedProxyPassword=data.hasProxyPassword===true;applyOptions(data.options);protocolUI();update();}break;case 'networkDiagnostics':if(nativeWindow==='advanced')renderNetworkDiagnostics(data);break;case 'networkAdapterStatus':if(nativeWindow==='advanced'){$('networkAdapterStatus').textContent=t(data.message);state.networkAdapterActive=data.active===true;state.networkAdapterStale=data.stale||0;updateNetworkButtons();}break;case 'advancedStatus':$('advancedNotice').textContent=data.message;break;case 'clearSavedLogin':if(nativeWindow==='connection'&&savedPassword)clearSavedPassword();break;case 'keySelected':$('keyPath').value=data.path;clearSavedPassword();if(savedProxyPassword)clearProxySecrets();keyUI();break;case 'profiles':if(nativeWindow==='connection')renderProfiles(data);break;case 'newProfile':if(nativeWindow==='connection')resetProfile();break;case 'profile':if(nativeWindow==='connection'){$('savedProfile').value=data.id;for(const id of ['host','port','user','protocol'])$(id).value=data[id];$('remoteRoot').value=data.root;$('keyPath').value=data.keyPath||'';$('keyAuth').checked=!!data.keyPath;$('password').value='';savedPassword=data.hasSavedPassword===true;passwordHint();$('remember').checked=true;$('notice').textContent=data.routeChanged?t('進階連線路徑已變更，請重新輸入密碼。'):'';protocolUI();update();}break;case 'forgot':if(nativeWindow==='connection'){clearSavedPassword();$('savedProfile').value='';$('remember').checked=false;update();}break;case 'notice':lastNotice='';$('notice').textContent=data.message;break;case 'windows':for(const el of document.querySelectorAll('[data-open]')){el.classList.toggle('is-open',!!data[el.dataset.open]);el.setAttribute('aria-pressed',String(!!data[el.dataset.open]));}break;case 'cache':renderCache(data);break;case 'state':state=data;if(!data.busy||!data.cancellable){clearTransferControls();if(!data.busy){if(lastStats)lastStats.verificationProgress=null;renderVerification(null);}}if(nativeWindow==='advanced'){$('protocol').value=data.protocol;protocolUI();}update();break;case 'pane':renderPane(data);break;case 'clearPassword':clearSavedPassword();clearProxySecrets();break;case 'log':appendLog(data.message,data.level,data.time,data.label);break;case 'job':clearTransferControls();hasJob=true;lastStats=null;renderTraffic(null);renderVerification(null);renderPaths(null);$('job').textContent=`${data.up?'↑':'↓'} [${data.index}/${data.count}] ${data.name}`;$('progress').value=0;$('percent').textContent='0%';$('workers').replaceChildren();break;case 'stats':lastStats=data;renderStats(data);break;}});setupManagement();setupTransferDialogs();setupColumnResize();setupTransferViews();setupQuickLook();protocolUI();update();send('ready');
 
 // The embedded connection page alone reports intrinsic layout size. Native
 // code caps the request and stops auto-fitting after manual height resizing.

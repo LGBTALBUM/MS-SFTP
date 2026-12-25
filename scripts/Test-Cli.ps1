@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 # Negative CLI tests intentionally return a non-zero native exit code.
 $PSNativeCommandUseErrorActionPreference = $false
 $cli = (Resolve-Path -LiteralPath $Path).ProviderPath
-foreach ($command in @('', 'http', 'get', 'put', 'ls')) {
+foreach ($command in @('', 'http', 'get', 'put', 'ls', 'network')) {
     $argsBase = @()
     if ($command) { $argsBase += $command }
     $long = & $cli @argsBase --help
@@ -21,6 +21,8 @@ try {
     $invalidJson = $result | ConvertFrom-Json -ErrorAction Stop
     if ($invalidExit -ne 2 -or $invalidJson.ok -ne $false) { throw 'Invalid arguments did not fail.' }
 } finally { Remove-Item -LiteralPath $errFile -Force }
-Write-Host 'PASS CLI help aliases, version, invalid argument exit and JSON'
+$network = & $cli network | ConvertFrom-Json -ErrorAction Stop
+if ($LASTEXITCODE -ne 0 -or $network.ok -ne $true -or $null -eq $network.inventory) { throw 'Network inventory failed.' }
+Write-Host 'PASS CLI help aliases, version, invalid argument exit, JSON and local network inventory'
 # All assertions passed. Do not leak the expected failure code to the CI shell.
 exit 0

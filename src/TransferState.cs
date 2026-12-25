@@ -7,13 +7,14 @@ internal sealed class WorkerState(int id)
     public int Id { get; } = id;
     public long WireBytes;
     public string Endpoint="";
+    internal volatile int ActivePath; // 0 idle; 1 primary; 2 auxiliary
     public long InFlight;
     public volatile string Status = "Waiting";
 }
 
 internal enum TransferPhase
 {
-    Preparing, Uploading, Downloading, Validating, ServerVerification,
+    Preparing, Uploading, Downloading, Validating, LocalVerification, ServerVerification,
     ReadbackVerification, Packing, Unpacking, CheckingSource, Completed,
     SourceDeleted, Incomplete, MoveIncomplete
 }
@@ -37,6 +38,8 @@ internal sealed class TransferState(int workers, bool upload = false)
 {
     public WorkerState[] Workers { get; } = Enumerable.Range(1, workers).Select(i => new WorkerState(i)).ToArray();
     public bool Upload { get; } = upload;
+    internal volatile bool MultiPath;
+    internal readonly long[] PathBytes=new long[2];
     internal bool AllowControls, AllowSkip;
     internal string ControlId { get; } = Guid.NewGuid().ToString("N");
     int resetGeneration;
@@ -67,12 +70,17 @@ internal sealed class TransferState(int workers, bool upload = false)
     }
     internal void BeginOptionalVerification(bool allowed)
     {
-        lock(eventGate){optionalVerification=allowed&&AllowSkip&&phase.Phase is (TransferPhase.ServerVerification or TransferPhase.ReadbackVerification);}
+        lock(eventGate){optionalVerification=allowed&&AllowSkip&&phase.Phase is (TransferPhase.LocalVerification or TransferPhase.ServerVerification or TransferPhase.ReadbackVerification);}
     }
     internal void EndOptionalVerification(){lock(eventGate){optionalVerification=false;}}
     internal void MarkVerificationSkipped(){VerificationSkipped=true;}
     internal void DisableControls(){lock(eventGate){AllowControls=false;optionalVerification=false;}}
     public long VerificationBytes;
+    internal long VerificationDone,VerificationTotal;
+    internal void SetVerificationPhase(TransferPhase next,long bytes){
+        Interlocked.Exchange(ref VerificationDone,0);Interlocked.Exchange(ref VerificationTotal,bytes);SetPhase(next);
+    }
+    internal bool Verifying => Phase.Phase is TransferPhase.LocalVerification or TransferPhase.ServerVerification or TransferPhase.ReadbackVerification;
     public long RetryAttempts;
     public long RetryPayloadBytes;
     public long Total;
@@ -97,6 +105,7 @@ internal sealed class TransferState(int workers, bool upload = false)
             TransferPhase.Uploading => "Uploading",
             TransferPhase.Downloading => "Downloading",
             TransferPhase.Validating => "Validating",
+            TransferPhase.LocalVerification => "SHA-256 local verification",
             TransferPhase.ServerVerification => "SHA-256 server verification",
             TransferPhase.ReadbackVerification => "SHA-256 verification (full remote read)",
             TransferPhase.Packing => "Packing files",

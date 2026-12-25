@@ -43,28 +43,30 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
     protected abstract void Upload(string local,string remote,Action<long> progress,CancellationToken ct);
     protected abstract FileStream Download(string remote,string local,Action<long> progress,CancellationToken ct,long expected);
     protected abstract void Move(string from,string to);
+    internal virtual bool SupportsReplace=>false;
+    protected virtual void Replace(string from,string to)=>throw new IOException(I18n.T("此協定不支援安全覆寫遠端檔案。"));
     protected abstract void Delete(string path);
     public virtual void Dispose(){}
     protected static void Copy(Stream source,Stream dest,Action<long> progress,CancellationToken ct)
     {
         byte[] buffer=new byte[256*1024];long done=0;while(true){ct.ThrowIfCancellationRequested();int n=TransferBudget.ReadWithIdleTimeout(source,buffer.AsMemory(),ct);if(n==0)break;TransferBudget.WriteWithIdleTimeout(dest,buffer.AsMemory(0,n),ct);done+=n;progress(done);}dest.Flush();
     }
-    static byte[] Hash(string path,CancellationToken ct)
+    static byte[] Hash(string path,CancellationToken ct,TransferState? state=null)
     {
-        using var stream=File.OpenRead(path);return Hash(stream,ct);
+        using var stream=File.OpenRead(path);return Hash(stream,ct,state);
     }
-    static byte[] Hash(Stream stream,CancellationToken ct)
+    static byte[] Hash(Stream stream,CancellationToken ct,TransferState? state=null)
     {
-        stream.Position=0;using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);byte[] buffer=new byte[256*1024];int n;while((n=stream.Read(buffer))>0){ct.ThrowIfCancellationRequested();hash.AppendData(buffer,0,n);}return hash.GetHashAndReset();
+        stream.Position=0;using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);byte[] buffer=new byte[256*1024];int n;while((n=stream.Read(buffer))>0){ct.ThrowIfCancellationRequested();hash.AppendData(buffer,0,n);if(state!=null)Interlocked.Add(ref state.VerificationDone,n);}return hash.GetHashAndReset();
     }
     protected virtual void CheckMoveSource(string path)
     {
         string parent=path[..Math.Max(1,path.LastIndexOf('/'))];
         if(!List(parent).Entries.Any(x=>x.Path==path&&x.Regular&&!x.Directory))throw new IOException(I18n.T("遠端來源不是一般檔案，不刪除。"));
     }
-    protected virtual void CheckServerDigest(CancellationToken ct)=>throw new IOException(I18n.T(ServerHash.Unsupported));
-    protected virtual byte[] ServerDigest(string path,CancellationToken ct)=>throw new IOException(I18n.T(ServerHash.Unsupported));
-    public void Transfer(string local,string remote,bool up,bool verify,TransferState state,CancellationToken ct,bool serverHash=false)
+    protected virtual void CheckServerDigest(CancellationToken ct)=>throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
+    protected virtual byte[] ServerDigest(string path,long size,CancellationToken ct)=>throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
+    public void Transfer(string local,string remote,bool up,bool verify,TransferState state,CancellationToken ct,bool serverHash=false,bool autoHash=false,Func<ServerDigestUnavailable,bool,VerificationDecision>? chooseVerification=null,bool overwrite=false)
     {
         var w=state.Workers[0];string suffix=".ms-sftp-"+Guid.NewGuid().ToString("N")+".part",temp=(up?remote:local)+suffix;
         string? checkFile=null;bool created=false, committed=false;var commit=new CommitBoundary();FileStream? pinned=null;
@@ -73,7 +75,9 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
             ct.ThrowIfCancellationRequested();
             FolderTransfer.CheckLocal(up?local:Path.GetDirectoryName(local)!,!up);
             CheckFolderPath(up?remote[..Math.Max(1,remote.LastIndexOf('/'))]:remote,up,ct);
-            if(verify&&serverHash)CheckServerDigest(ct);
+            if(verify&&serverHash)VerificationPolicy.AttemptServer(ref serverHash,autoHash,()=>{
+                CheckServerDigest(ct);return Array.Empty<byte>();
+            },state,ct,chooseVerification);
             string parent=remote[..Math.Max(1,remote.LastIndexOf('/'))];
             var item=up?null:List(parent).Entries.FirstOrDefault(x=>x.Path==remote&&x.Regular&&!x.Directory);
             if(!up&&item==null)throw new IOException(I18n.T("遠端來源不存在或不是一般檔案。"));
@@ -81,7 +85,10 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
             DateTime sourceTime=up?File.GetLastWriteTimeUtc(local):default;
             state.Total=Math.Max(0,size);
             if(!up)TransferBudget.MaxForOutput(temp,size);
-            if(up?Exists(remote):File.Exists(local)||Directory.Exists(local))throw new IOException(I18n.T("目的檔案已存在，不會覆寫。"));
+            if(up){
+                if(overwrite)FolderTransfer.CheckRemoteDestination(this,remote,false,true,ct);
+                else if(Exists(remote))throw new IOException(I18n.T("目的檔案已存在，不會覆寫。"));
+            }else FolderTransfer.CheckLocalDestination(local,false,overwrite);
             state.SetPhase(up ? TransferPhase.Uploading : TransferPhase.Downloading);w.Status=Protocol.ToUpperInvariant()+" stream";
             long previousBytes=Interlocked.Read(ref w.WireBytes);
             void Progress(long bytes){Interlocked.Exchange(ref w.WireBytes,previousBytes+bytes);Interlocked.Exchange(ref w.InFlight,bytes);}
@@ -93,10 +100,39 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
             if(up){var actual=List(parent).Entries.FirstOrDefault(x=>x.Path==temp&&!x.Directory);if(actual==null||(actual.Size>=0&&actual.Size!=size))throw new IOException(I18n.T("遠端暫存檔大小不符或無法確認。"));}
             else {long actual=pinned!.Length;if(size>=0&&actual!=size)throw new IOException(I18n.T("本機暫存檔大小不符。"));size=actual;}
             state.Total=size;state.Completed=size;Interlocked.Exchange(ref w.InFlight,0);state.SetPhase(TransferPhase.Validating);
-            if(verify&&serverHash){state.SetPhase(TransferPhase.ServerVerification);if(!(up?Hash(local,ct):Hash(pinned!,ct)).AsSpan().SequenceEqual(ServerDigest(up?temp:remote,ct)))throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));}
-            else if(verify){state.Report(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size), TransferEventKind.Verification);state.SetPhase(TransferPhase.ReadbackVerification);checkFile=Path.Combine(!up&&TransferBudget.IsDragCache(local)?Path.GetDirectoryName(local)!:Path.GetTempPath(),"ms-sftp-"+Guid.NewGuid().ToString("N")+".verify");using var readback=Download(up?temp:remote,checkFile,bytes=>Interlocked.Exchange(ref state.VerificationBytes,bytes),ct,size);byte[] remoteHash=Hash(readback,ct);SafeMove.DeleteSource(readback,ct);if(!(up?Hash(local,ct):Hash(pinned!,ct)).AsSpan().SequenceEqual(remoteHash))throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));}
+            if(verify){
+                byte[]? remoteDigest=null;
+                if(serverHash){
+                    state.SetVerificationPhase(TransferPhase.ServerVerification,size);
+                    remoteDigest=VerificationPolicy.AttemptServer(ref serverHash,autoHash,()=>ServerDigest(up?temp:remote,size,ct),state,ct,chooseVerification);
+                }
+                if(remoteDigest==null){
+                    state.Report(I18n.F("完整 SHA-256 回讀：額外下載約 {0} 位元組。",size),TransferEventKind.Verification);
+                    state.SetVerificationPhase(TransferPhase.ReadbackVerification,size);
+                    checkFile=Path.Combine(!up&&TransferBudget.IsDragCache(local)?Path.GetDirectoryName(local)!:Path.GetTempPath(),"ms-sftp-"+Guid.NewGuid().ToString("N")+".verify");
+                    long priorVerification=Interlocked.Read(ref state.VerificationBytes);
+                    using var readback=Download(up?temp:remote,checkFile,bytes=>{
+                        Interlocked.Exchange(ref state.VerificationBytes,priorVerification+bytes);
+                        Interlocked.Exchange(ref state.VerificationDone,bytes);
+                    },ct,size);
+                    remoteDigest=Hash(readback,ct);SafeMove.DeleteSource(readback,ct);
+                }
+                state.SetVerificationPhase(TransferPhase.LocalVerification,size);
+                byte[] localDigest=up?Hash(local,ct,state):Hash(pinned!,ct,state);
+                if(!localDigest.AsSpan().SequenceEqual(remoteDigest))throw new IOException(I18n.T("SHA-256 不一致，未提交檔案。"));
+            }
             ct.ThrowIfCancellationRequested();
-            if(up){if(Exists(remote))throw new IOException(I18n.T("遠端目的檔案已出現。"));commit.Begin(ct);Move(temp,remote);}else {using var zone=SecurityHardening.MarkPinnedDownload(temp,pinned!);commit.Begin(ct);SafeMove.RenameManagement(pinned!.SafeFileHandle,Path.GetFullPath(local));}
+            if(up){
+                bool replaceDestination=false;
+                if(overwrite)replaceDestination=FolderTransfer.CheckRemoteDestination(this,remote,false,true,ct);
+                else if(Exists(remote))throw new IOException(I18n.T("遠端目的檔案已出現。"));
+                CheckFolderPath(temp,false,ct);
+                commit.Begin(ct);if(replaceDestination)Replace(temp,remote);else Move(temp,remote);
+            }else{
+                using var zone=SecurityHardening.MarkPinnedDownload(temp,pinned!);
+                bool replaceDestination=FolderTransfer.CheckLocalDestination(local,false,overwrite);
+                commit.Begin(ct);SafeMove.RenameManagement(pinned!.SafeFileHandle,Path.GetFullPath(local),replaceDestination);
+            }
             commit.Confirm();committed=true;w.Status="Done";state.SetPhase(TransferPhase.Completed);
         }
         catch(Exception ex){state.RecordFailure(ex);w.Status=ct.IsCancellationRequested?"Cancelled":"Failed";throw;}
@@ -145,15 +181,28 @@ internal sealed class FtpRemote(LoginProfile p):RemoteConnection(p)
     protected override void CheckServerDigest(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();using var c=Connect();ct.ThrowIfCancellationRequested();
-        if(!c.HashAlgorithms.HasFlag(FtpHashAlgorithm.SHA256)&&!c.HasFeature(FtpCapability.XSHA256))throw new IOException(I18n.T(ServerHash.Unsupported));
+        if(!c.HashAlgorithms.HasFlag(FtpHashAlgorithm.SHA256)&&!c.HasFeature(FtpCapability.XSHA256))throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
     }
-    protected override byte[] ServerDigest(string path,CancellationToken ct)=>DigestAsync(path,ct).GetAwaiter().GetResult();
-    async Task<byte[]> DigestAsync(string path,CancellationToken ct)
+    protected override byte[] ServerDigest(string path,long size,CancellationToken ct)=>DigestAsync(path,size,ct).GetAwaiter().GetResult();
+    async Task<byte[]> DigestAsync(string path,long size,CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();var cfg=Config();cfg.ReadTimeout=(int)Math.Min(int.MaxValue,TransferBudget.JobDeadline.TotalMilliseconds);
+        ct.ThrowIfCancellationRequested();var cfg=Config();cfg.ReadTimeout=(int)Math.Min(int.MaxValue,ServerHash.Deadline(size,false).TotalMilliseconds);
         using var c=AsyncClient(cfg);
-        try{await c.Connect(ct).ConfigureAwait(false);var hash=await c.GetChecksum(PathFor(path),FtpHashAlgorithm.SHA256,ct).ConfigureAwait(false);ct.ThrowIfCancellationRequested();if(!hash.IsValid||hash.Algorithm!=FtpHashAlgorithm.SHA256)throw new IOException(I18n.T(ServerHash.Unsupported));return ServerHash.Parse(hash.Value+"  -");}
-        catch(Exception) when(!ct.IsCancellationRequested){throw new IOException(I18n.T(ServerHash.Unsupported));}
+        await c.Connect(ct).ConfigureAwait(false);
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(ServerHash.Deadline(size,false));
+        try{
+            var hash=await c.GetChecksum(PathFor(path),FtpHashAlgorithm.SHA256,deadline.Token).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if(!hash.IsValid||hash.Algorithm!=FtpHashAlgorithm.SHA256)throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
+            try{return ServerHash.Parse(hash.Value+"  -");}
+            catch(IOException ex){throw new ServerDigestUnavailable(I18n.T("伺服器回傳的 SHA-256 格式不符。"),ex);}
+        }catch(OperationCanceledException ex) when(!ct.IsCancellationRequested){throw new ServerDigestUnavailable(I18n.T("伺服器端摘要等待逾時或中斷。"),ex);}
+        catch(TimeoutException ex) when(!ct.IsCancellationRequested){throw new ServerDigestUnavailable(I18n.T("伺服器端摘要等待逾時或中斷。"),ex);}
+        catch(FluentFTP.Exceptions.FtpHashUnsupportedException ex) when(!ct.IsCancellationRequested){throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"),ex);}
+        catch(FluentFTP.Exceptions.FtpCommandException ex) when(!ct.IsCancellationRequested&&ex is not FluentFTP.Exceptions.FtpAuthenticationException&&ex.CompletionCode is ("450" or "451" or "452" or "500" or "501" or "502" or "504" or "550")){
+            throw new ServerDigestUnavailable(I18n.F("FTP 摘要指令結束碼：{0}",ex.CompletionCode),ex);
+        }
     }
     internal override byte[] Preview(string remote,long expected,int limit,CancellationToken ct)
     {
@@ -229,6 +278,8 @@ internal sealed class SmbRemote:RemoteConnection
     protected override void Upload(string local,string remote,Action<long> progress,CancellationToken ct){using var src=File.OpenRead(local);using var dst=new FileStream(PathFor(remote),FileMode.CreateNew,FileAccess.Write,FileShare.None);Copy(src,dst,progress,ct);}
     protected override FileStream Download(string remote,string local,Action<long> progress,CancellationToken ct,long expected){CheckFolderPath(remote,false,ct);using var src=new FileStream(PathFor(remote),FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.Asynchronous|FileOptions.SequentialScan);using var dst=new TransferBudget.Output(local,expected);Copy(src,dst,progress,ct);dst.Complete();return dst.DetachCompleted();}
     protected override void Move(string from,string to)=>File.Move(PathFor(from),PathFor(to),false);
+    internal override bool SupportsReplace=>true;
+    protected override void Replace(string from,string to)=>File.Move(PathFor(from),PathFor(to),true);
     protected override void Delete(string path)=>File.Delete(PathFor(path));
     protected override void CheckMoveSource(string path){base.CheckMoveSource(path);if((File.GetAttributes(PathFor(path))&FileAttributes.ReparsePoint)!=0)throw new IOException(I18n.T("SMB 來源為重解析點，不刪除。"));}
 }

@@ -10,7 +10,7 @@ namespace MsSftp;
 internal static class FolderTransfer
 {
     internal const int MaxDepth=64;
-    internal record Item(string Local,string Remote,bool Directory,long Size=0);
+    internal record Item(string Local,string Remote,bool Directory,long Size=0,bool Overwrite=false);
     const string Unsafe="資料夾含有不安全的名稱、連結或特殊檔案，已停止。";
     const string Limit="資料夾傳輸超過項目數或深度限制。";
     const string Exists="資料夾傳輸的目的項目已存在，不會合併或覆寫。";
@@ -88,6 +88,49 @@ internal static class FolderTransfer
     }
     internal static bool RemoteExists(SftpClient client,string path,CancellationToken ct)=>FindRemote(client,RemoteParent(path),path[(path.LastIndexOf('/')+1)..],ct)!=null;
     static string RemoteParent(string path)=>path[..Math.Max(1,path.LastIndexOf('/'))];
+    // Only paths found during the scan may be replaced by this queue.
+    // Descendants of a missing directory cannot already exist.
+    static void InspectDestinations(List<Item> plan,string localBase,string remoteBase,bool up,
+        Func<Item,bool> inspect,CancellationToken ct)
+    {
+        var present=new HashSet<string>(up?StringComparer.Ordinal:StringComparer.OrdinalIgnoreCase){up?(remoteBase=="/"?"/":remoteBase.TrimEnd('/')):Path.TrimEndingDirectorySeparator(localBase)};
+        for(int i=0;i<plan.Count;i++){
+            ct.ThrowIfCancellationRequested();var item=plan[i];
+            string parent=up?RemoteParent(item.Remote):Path.GetDirectoryName(item.Local)!;
+            if(!present.Contains(parent)||!inspect(item))continue;
+            plan[i]=item with {Overwrite=true};
+            if(item.Directory)present.Add(up?item.Remote:item.Local);
+        }
+    }
+    internal static bool CheckLocalDestination(string path,bool directory,bool overwrite)
+    {
+        CheckLocal(Path.GetDirectoryName(path)!,true);
+        if(!LocalExists(path))return false;
+        if(!overwrite)throw Error(Exists);
+        CheckLocal(path,directory);
+        return true;
+    }
+    internal static bool CheckRemoteDestination(SftpClient c,string path,bool directory,bool overwrite,CancellationToken ct)
+    {
+        CheckRemote(c,RemoteParent(path),true,ct);
+        var entry=FindRemote(c,RemoteParent(path),path[(path.LastIndexOf('/')+1)..],ct);
+        if(entry==null)return false;
+        if(!overwrite)throw Error(Exists);
+        if(entry.IsSymbolicLink||(directory?!entry.IsDirectory:!entry.IsRegularFile))throw Error(Unsafe);
+        return true;
+    }
+    internal static bool CheckRemoteDestination(RemoteConnection remote,string path,bool directory,bool overwrite,CancellationToken ct)
+    {
+        string parent=RemoteParent(path),name=path[(path.LastIndexOf('/')+1)..];
+        remote.CheckFolderPath(parent,true,ct);
+        var matches=remote.FolderEntries(parent,ct).Where(x=>string.Equals(x.Name,name,StringComparison.OrdinalIgnoreCase)).ToList();
+        if(matches.Count==0)return false;
+        if(!overwrite)throw Error(Exists);
+        if(matches.Count!=1||matches[0].Name!=name||matches[0].Directory!=directory||(!directory&&!matches[0].Regular))throw Error(Unsafe);
+        remote.CheckFolderPath(path,directory,ct);
+        if(!directory&&!remote.SupportsReplace)throw Error("此協定不支援安全覆寫遠端檔案。");
+        return true;
+    }
     internal static List<Item> Prepare(ServerSettings settings,IReadOnlyList<Entry> roots,string localBase,string remoteBase,bool up,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();using var c=settings.Connect();
@@ -115,9 +158,10 @@ internal static class FolderTransfer
         var plan=Plan(roots,localBase,remoteBase,up,Children,ct,Math.Min(100000,TransferBudget.DirectoryLimit));
         foreach(var root in roots){
             ct.ThrowIfCancellationRequested();
-            if(up){CheckLocal(root.Path,root.Directory);if(RemoteExists(c,TransferEngine.JoinRemote(remoteBase,root.Name),ct))throw Error(Exists);}
-            else{CheckRemote(c,root.Path,root.Directory,ct);if(LocalExists(Path.Combine(localBase,root.Name)))throw Error(Exists);}
+            if(up)CheckLocal(root.Path,root.Directory);
+            else CheckRemote(c,root.Path,root.Directory,ct);
         }
+        InspectDestinations(plan,localBase,remoteBase,up,item=>up?CheckRemoteDestination(c,item.Remote,item.Directory,true,ct):CheckLocalDestination(item.Local,item.Directory,true),ct);
         return plan;
     }
     internal static List<Item> Prepare(RemoteConnection remote,IReadOnlyList<Entry> roots,string localBase,string remoteBase,bool up,CancellationToken ct)
@@ -125,11 +169,22 @@ internal static class FolderTransfer
         CheckLocal(localBase,true);remote.CheckFolderPath(remoteBase,true,ct);
         IEnumerable<Entry> Children(string path){ct.ThrowIfCancellationRequested();if(!up){remote.CheckFolderPath(path,true,ct);foreach(var e in remote.FolderEntries(path,ct))yield return e;yield break;}CheckLocal(path,true);foreach(var f in new DirectoryInfo(path).EnumerateFileSystemInfos()){ct.ThrowIfCancellationRequested();if((f.Attributes&FileAttributes.ReparsePoint)!=0)throw Error(Unsafe);yield return new(f.Name,f.FullName,f is DirectoryInfo,f is FileInfo file?file.Length:0,f is FileInfo);}}
         var plan=Plan(roots,localBase,remoteBase,up,Children,ct,Math.Min(100000,TransferBudget.DirectoryLimit));
-        foreach(var root in roots){ct.ThrowIfCancellationRequested();if(up){CheckLocal(root.Path,root.Directory);if(remote.FolderEntries(remoteBase,ct).Any(x=>string.Equals(x.Name,root.Name,StringComparison.OrdinalIgnoreCase)))throw Error(Exists);}else{remote.CheckFolderPath(root.Path,root.Directory,ct);if(LocalExists(Path.Combine(localBase,root.Name)))throw Error(Exists);}}
+        foreach(var root in roots){ct.ThrowIfCancellationRequested();if(up)CheckLocal(root.Path,root.Directory);else remote.CheckFolderPath(root.Path,root.Directory,ct);}
+        InspectDestinations(plan,localBase,remoteBase,up,item=>up?CheckRemoteDestination(remote,item.Remote,item.Directory,true,ct):CheckLocalDestination(item.Local,item.Directory,true),ct);
         return plan;
     }
     internal static void CheckAndCreate(RemoteConnection remote,Item item,bool up,CancellationToken ct){
-        ct.ThrowIfCancellationRequested();if(up){CheckLocal(item.Local,item.Directory);string parent=RemoteParent(item.Remote);remote.CheckFolderPath(parent,true,ct);if(remote.FolderEntries(parent,ct).Any(x=>string.Equals(x.Name,item.Remote[(item.Remote.LastIndexOf('/')+1)..],StringComparison.OrdinalIgnoreCase)))throw Error(Exists);if(item.Directory){remote.CreateFolder(item.Remote,ct);remote.CheckFolderPath(item.Remote,true,ct);}}else{remote.CheckFolderPath(item.Remote,item.Directory,ct);CheckLocal(Path.GetDirectoryName(item.Local)!,true);if(LocalExists(item.Local))throw Error(Exists);if(item.Directory){MakeLocalDirectory(item.Local);CheckLocal(item.Local,true);}}ct.ThrowIfCancellationRequested();
+        ct.ThrowIfCancellationRequested();
+        if(up){
+            CheckLocal(item.Local,item.Directory);
+            bool exists=CheckRemoteDestination(remote,item.Remote,item.Directory,item.Overwrite,ct);
+            if(item.Directory&&!exists){remote.CreateFolder(item.Remote,ct);remote.CheckFolderPath(item.Remote,true,ct);}
+        }else{
+            remote.CheckFolderPath(item.Remote,item.Directory,ct);
+            bool exists=CheckLocalDestination(item.Local,item.Directory,item.Overwrite);
+            if(item.Directory&&!exists){MakeLocalDirectory(item.Local);CheckLocal(item.Local,true);}
+        }
+        ct.ThrowIfCancellationRequested();
     }
     internal static bool LocalExists(string path)
     {
@@ -151,13 +206,13 @@ internal static class FolderTransfer
     {
         ct.ThrowIfCancellationRequested();
         if(up){
-            CheckLocal(item.Local,item.Directory);CheckRemote(c,RemoteParent(item.Remote),true,ct);
-            if(RemoteExists(c,item.Remote,ct))throw Error(Exists);
-            if(item.Directory){c.CreateDirectory(item.Remote);CheckRemote(c,item.Remote,true,ct);}
+            CheckLocal(item.Local,item.Directory);
+            bool exists=CheckRemoteDestination(c,item.Remote,item.Directory,item.Overwrite,ct);
+            if(item.Directory&&!exists){c.CreateDirectory(item.Remote);CheckRemote(c,item.Remote,true,ct);}
         }else{
-            CheckRemote(c,item.Remote,item.Directory,ct);CheckLocal(Path.GetDirectoryName(item.Local)!,true);
-            if(LocalExists(item.Local))throw Error(Exists);
-            if(item.Directory){MakeLocalDirectory(item.Local);CheckLocal(item.Local,true);}
+            CheckRemote(c,item.Remote,item.Directory,ct);
+            bool exists=CheckLocalDestination(item.Local,item.Directory,item.Overwrite);
+            if(item.Directory&&!exists){MakeLocalDirectory(item.Local);CheckLocal(item.Local,true);}
         }
         ct.ThrowIfCancellationRequested();
     }

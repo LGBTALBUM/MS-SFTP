@@ -12,7 +12,7 @@ internal sealed class HostKeyException(string observed, string expected, Excepti
 internal sealed record ServerSettings(string Host, int Port, string User, string Password, string Fingerprint, ProxySettings? Proxy=null, string SecondaryHost="", int SecondaryPort=22,string KeyPath="",string SecondaryFingerprint="")
 {
     internal bool Multi => SecondaryHost.Length>0;
-    internal ServerSettings Endpoint(int worker,int attempt) => Multi && (worker+attempt)%2==1 ? this with { Host=SecondaryHost, Port=SecondaryPort, Fingerprint=SecondaryFingerprint, SecondaryHost="", SecondaryFingerprint="" } : this with { SecondaryHost="", SecondaryFingerprint="" };
+    internal ServerSettings Endpoint(int route) => Multi && route==1 ? this with { Host=SecondaryHost, Port=SecondaryPort, Fingerprint=SecondaryFingerprint, SecondaryHost="", SecondaryFingerprint="" } : this with { SecondaryHost="", SecondaryFingerprint="" };
     internal PrivateKeyFile? OpenKey()
     {
         if(KeyPath.Length==0)return null;

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
@@ -36,6 +37,9 @@ internal static class Program
             Test("long-path Internet zone and unsafe names",DownloadSecurity);
             Test("embedded resources and four locales",Resources);
             Test("DPAPI isolated round trip",Credentials);
+            Test("saved profiles and independent advanced settings",SavedProfiles);
+            Test("inactive SFTP port and active port validation",OptionalPorts);
+            Test("persistent independent dialog directories",DialogDirectories);
             Test("SFTP private key authentication policy",PrivateKeys);
             Test("explicit proxy routing and credential isolation",ProxyRouting);
             Test("budget and unknown lengths",Budget);
@@ -45,13 +49,15 @@ internal static class Program
             Test("traffic payload accounting",Traffic);
             Test("transfer phases, events and snapshots",TransferEvents);
             Test("retry classification and commit boundary",FailurePolicy);
+            Test("SFTP control read reconnect and no retry on unsafe failures",ControlReadRecovery);
             Test("persistent download checkpoint and chunk ownership",Resume);
             Test("resume after terminated process",ResumeCrash);
             Test("invalid resume header preserves files",ResumeInvalidHeader);
             Test("chunk retries and resumed ownership",ChunkOwnership);
             Test("bounded recursive folder plan",Folders);
             Test("adaptive policy and retry ownership",Adaptive);
-            Test("endpoint worker rotation",Endpoints);
+            Test("independent endpoint pins and adaptive routing",Endpoints);
+            Test("source address inventory, prefix grouping and bounded TCP probes",NetworkDiagnostics);
             Test("MOTW and stable identity",FileOperationTests);
             Test("small file batching boundaries",SmallBatchTests);
             Test("small file shared queue and cancellation",SmallQueueTests);
@@ -59,6 +65,7 @@ internal static class Program
             Test("client TAR writer retains complete archive",PackedUploadArchive);
             Test("pinned MOTW and no-overwrite handle commit",PinnedCommit);
             Test("server hash command and strict response parsing",HashCommands);
+            Test("verification fallback only on unavailable digest",VerificationStrategies);
             Test("WebDAV loopback valid and hostile listings",DavListings);
             Test("HTTP direct URL, range, resume and hostile replies",HttpDirectTests);
             Test("CLI help, strict flags, credentials and HTTP transfer",CliTests);
@@ -105,6 +112,22 @@ internal static class Program
         boundary.Confirm();Check(boundary.Confirmed&&!boundary.Uncertain,"confirmed commit");
         Reject<InvalidOperationException>(()=>boundary.Confirm());
         Reject<ArgumentOutOfRangeException>(()=>SmallFileScheduler.RunAsync(1,0,CancellationToken.None,(_,_,_)=>Task.CompletedTask).GetAwaiter().GetResult());
+    }
+    static void ControlReadRecovery()
+    {
+        var closed=new InvalidOperationException("The session is not open."){Source="Renci.SshNet"};
+        Check(TransferFailure.Classify(closed)==TransferFailureKind.Connection,"SSH.NET closed subsystem classified");
+        Check(!TransferRecovery.Transient(new InvalidOperationException("The session is not open.")),"not an arbitrary local invalid operation");
+        Check(!TransferRecovery.Transient(new InvalidOperationException("Other failure"){Source="Renci.SshNet"}),"not arbitrary SSH.NET error");
+        var state=new TransferState(1);
+        int calls=0,reset=0;
+        int result=TransferRecovery.ReadOnly(()=>{if(++calls==1)throw closed;return 42;},()=>reset++,state,CancellationToken.None);
+        Check(result==42&&calls==2&&reset==1&&state.RetryAttempts==1,"read-only operation retries with a new connection");
+        Reject<HostKeyException>(()=>TransferRecovery.ReadOnly<int>(()=>throw new HostKeyException("new","old",new IOException()),()=>reset++,state,CancellationToken.None));
+        Reject<IOException>(()=>TransferRecovery.ReadOnly<int>(()=>throw new IOException("changed source"),()=>reset++,state,CancellationToken.None));
+        using var cancel=new CancellationTokenSource();
+        Reject<OperationCanceledException>(()=>TransferRecovery.ReadOnly<int>(()=>{cancel.Cancel();throw new OperationCanceledException(cancel.Token);},()=>reset++,state,cancel.Token));
+        Check(reset==1,"no retry on host key, changed source or cancel");
     }
     static void TransferEvents()
     {
@@ -249,14 +272,83 @@ internal static class Program
     }
     static void Endpoints(){
         var s=new ServerSettings("v6.example.com",22,"user","password","pin",SecondaryHost:"v4.example.com",SecondaryPort:2222,SecondaryFingerprint:"secondary-pin");
-        Check(s.Endpoint(1,1).Host==s.Host,"primary first");
-        Check(s.Endpoint(2,1).Host==s.SecondaryHost&&s.Endpoint(2,1).Port==2222,"secondary second");
-        Check(s.Endpoint(1,2).Host==s.SecondaryHost,"retry rotates");
-        Check(s.Endpoint(1,1).Fingerprint==s.Fingerprint,"primary pin");
-        Check(s.Endpoint(2,1).Fingerprint=="secondary-pin"&&!s.Endpoint(2,1).Multi,"independent secondary pin, no recursive pool");
-        Check((s with {SecondaryFingerprint=""}).Endpoint(2,1).Fingerprint=="","missing secondary pin never inherits primary");
-        Check((s with {SecondaryHost=""}).Endpoint(2,1).Host==s.Host,"single endpoint");
+        Check(s.Endpoint(0).Host==s.Host&&s.Endpoint(0).Fingerprint==s.Fingerprint,"primary pin");
+        Check(s.Endpoint(1).Host==s.SecondaryHost&&s.Endpoint(1).Port==2222,"secondary address");
+        Check(s.Endpoint(1).Fingerprint=="secondary-pin"&&!s.Endpoint(1).Multi,"independent secondary pin");
+        Check((s with {SecondaryFingerprint=""}).Endpoint(1).Fingerprint=="","missing secondary pin never inherits primary");
+        Check((s with {SecondaryHost=""}).Endpoint(1).Host==s.Host,"single endpoint");
+
+        var routes=new EndpointRouting(true);
+        using(var p=routes.Acquire(timestamp:100)){
+            Check(p.Index==0,"primary initial probe");
+            using var q=routes.Acquire(timestamp:100);
+            Check(q.Index==1,"other endpoint initial probe");
+            p.Success(4194304,1,100);q.Success(1048576,1,100);
+        }
+        var leases=Enumerable.Range(0,8).Select(_=>routes.Acquire(timestamp:101)).ToArray();
+        Check(leases.Count(l=>l.Index==0)>=5&&leases.Any(l=>l.Index==1),"weighted distribution rather than fixed halves");
+        foreach(var l in leases)l.Dispose();
+        using(var p=routes.Acquire(timestamp:102)){
+            Check(p.Index==0,"faster endpoint");
+            p.Failure(102);
+        }
+        using(var q=routes.Acquire(preferred:0,avoid:0,timestamp:103)){
+            Check(q.Index==1,"failure cooldown and retry alternate");
+            q.Success(1048576,1,103);
+        }
+        using(var q=routes.Acquire(preferred:0,timestamp:104))
+            Check(q.Index==1,"cooldown applies across workers");
+        using(var p=routes.Acquire(preferred:1,timestamp:30103)){
+            Check(p.Index==0,"idle path is periodically retested");
+            p.Success(4194304,1,30103);
+        }
+        using(var q=routes.Acquire(timestamp:30104)){Check(q.Index==1,"second idle probe");q.Success(1048576,1,30104);}
+        using(var p=routes.Acquire(timestamp:30105))p.Dispose(); // reset/cancel must not reduce health
+        using(var p=routes.Acquire(timestamp:30106))Check(p.Index==0,"cancellation does not disable route");
+        var single=new EndpointRouting(false);
+        using(var p=single.Acquire(timestamp:10)){Check(p.Index==0,"single endpoint");p.Failure(10);}
+        using(var p=single.Acquire(avoid:0,timestamp:11))Check(p.Index==0,"all unavailable still allow bounded retry");
+
     }
+    static void NetworkDiagnostics()
+    {
+        IPAddress a=IPAddress.Parse("240e:1234:5678:9abc::6383"),b=IPAddress.Parse("240e:1234:5678:9abc::a248");
+        Check(SourceAddressPool.Candidate(a,DuplicateAddressDetectionState.Preferred,true),"preferred GUA");
+        Check(!SourceAddressPool.Candidate(a,DuplicateAddressDetectionState.Deprecated,true),"deprecated excluded");
+        Check(!SourceAddressPool.Candidate(a,DuplicateAddressDetectionState.Preferred,false),"down interface excluded");
+        Check(!SourceAddressPool.Candidate(IPAddress.Parse("fe80::1%24"),DuplicateAddressDetectionState.Preferred,true),"link local excluded");
+        Check(!SourceAddressPool.Candidate(IPAddress.Parse("169.254.1.1"),DuplicateAddressDetectionState.Preferred,true),"APIPA excluded");
+        Check(SourceAddressPool.Candidate(IPAddress.Parse("fd00::1"),DuplicateAddressDetectionState.Preferred,true),"ULA candidate for explicit internal endpoint");
+        Check(SourceAddressPool.PrefixGroup(a,64)==SourceAddressPool.PrefixGroup(b,128),"same /64 despite different reported prefix length");
+        Check(SourceAddressPool.PrefixGroup(a,64)!=SourceAddressPool.PrefixGroup(IPAddress.Parse("240e:1234:5678:9abd::1"),64),"different groups");
+        var p=new ServerSettings("example.test",2022,"me","secret","pin",SecondaryHost:"other.test",SecondaryFingerprint:"pin2");
+        Check(SourceAddressPool.Targets(p).Length==2,"two pinned direct targets");
+        Check(SourceAddressPool.Targets(p with{Proxy=new ProxySettings("socks5","proxy.test",1080,"","")}).Length==0,"proxy never bypassed");
+        Check(SourceAddressPool.Targets(p with{Fingerprint=""}).Length==0,"no untrusted GUI target");
+        SourceAddressPool.Address Row(string ip,int family,bool usable=true)=>new("fixture",24,ip,family,128,"group"+ip,"fixture","Preferred","RouterAdvertisement","Random",true,usable,[]);
+        var rows=Enumerable.Range(1,40).Select(i=>Row("2001:db8::"+i,6)).Prepend(Row("192.0.2.2",4)).Append(Row("fe80::1",6,false)).ToArray();
+        var targets=new SourceAddressPool.Destination[]{
+            new(new("P1","fixture",2022),IPAddress.Parse("2001:db8:1::1")),
+            new(new("P2","fixture",2022),IPAddress.Parse("192.0.2.1"))};
+        var plan=SourceAddressPool.Plan(new(rows,false,0),targets);
+        Check(plan.Truncated&&plan.Probes.Length==SourceAddressPool.MaxProbes,"probe cap");
+        Check(plan.Probes.Any(x=>x.Source.Family==4)&&plan.Probes.Any(x=>x.Source.Family==6),"both families sampled");
+        Check(plan.Probes.All(x=>x.Source.Candidate&&IPAddress.Parse(x.Source.IP).AddressFamily==x.Destination.IP.AddressFamily),"family and candidate guard");
+        Check(CliProgram.ParseNetwork(["network"])==null,"inventory only");
+        Check(CliProgram.ParseNetwork(["network","--host","[2001:db8::1]","--port","2022"])?.Port==2022,"explicit TCP target");
+        Reject<CliProgram.Usage>(()=>CliProgram.ParseNetwork(["network","--port","2022"]));
+        Reject<CliProgram.Usage>(()=>CliProgram.ParseNetwork(["network","--host","a.test","--proxy-kind","socks5"]));
+        using var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start();
+        int port=((IPEndPoint)listener.LocalEndpoint).Port;
+        using var ct=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var probe=new SourceAddressPool.Probe(Row("127.0.0.1",4),new(new("P1","fixture",port),IPAddress.Loopback));
+        var result=SourceAddressPool.ProbeOne(probe,ct.Token).GetAwaiter().GetResult();
+        Check(result.Status=="Connected"&&result.Milliseconds>=0,"bound local TCP socket");
+        using var accepted=listener.AcceptTcpClientAsync(ct.Token).AsTask().GetAwaiter().GetResult();
+        Check(!accepted.GetStream().DataAvailable,"no probe payload");
+    }
+
     static void Folders()
     {
         var local=Path.Combine(root,"destination");
@@ -483,7 +575,7 @@ internal static class Program
     }
     static void Bridge()
     {
-        var expected=new Dictionary<string,string[]> { ["connection"]=["connect","chooseKey","disconnect","language","toggle","draftProtocol","forget","layout","downloadUrl","theme"], ["advanced"]=["advancedApply","advancedReset"], ["url"]=["directDownload","cancel"], ["local"]=["manage","local","selection","nativeDrag","upload","download","preview"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError","preview"], ["preview"]=["closePreview","mediaReady","mediaRejected"], ["transfer"]=["cancel","resetConnections","skipVerification"], ["logs"]=[] };
+        var expected=new Dictionary<string,string[]> { ["connection"]=["connect","chooseKey","disconnect","language","toggle","draftProtocol","selectProfile","forget","layout","downloadUrl","theme"], ["advanced"]=["advancedApply","advancedReset","networkDiscover","networkProbe"], ["url"]=["directDownload","cancel"], ["local"]=["manage","local","selection","nativeDrag","upload","download","preview"], ["remote"]=["manage","remote","selection","nativeDrag","upload","download","pickUpload","saveDownload","externalDrop","dropError","preview"], ["preview"]=["closePreview","mediaReady","mediaRejected"], ["transfer"]=["cancel","resetConnections","skipVerification"], ["logs"]=[] };
         var actions=expected.Values.SelectMany(x=>x).Append("ready").Append("unknown").Distinct();
         foreach(var pair in expected)foreach(var action in actions)Check(MainForm.AllowedAction(pair.Key,action)==(action=="ready"||pair.Value.Contains(action)),pair.Key+":"+action);
         Check(!MainForm.AllowedAction("unknown","download"),"unknown window");
@@ -510,8 +602,87 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.7.0.3 已啟動").Contains("1.7.0.3"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.1.0 已啟動").Contains("1.8.1.0"),locale); }
         I18n.Set(root,"zh-TW");
+    }
+    static void SavedProfiles()
+    {
+        string dir=Path.Combine(root,"profiles");Directory.CreateDirectory(dir);
+        var legacy=new LoginProfile("sftp","example.invalid",2022,"alice","fixture-secret","/",
+            new ProxySettings("socks5","localhost",1080,"proxy","fixture-proxy-secret"),"other.invalid",2023);
+        CredentialStore.Save(dir,legacy);
+        var migrated=UserSettingsStore.Load(dir);
+        Check(migrated.Profiles.Count==1&&migrated.Profiles[0].Profile.Password==legacy.Password,"legacy migration");
+        Check(!File.Exists(Path.Combine(dir,"login.dpapi")),"legacy removed after migration");
+        Check(migrated.Advanced.ProxyPassword=="fixture-proxy-secret"&&migrated.Profiles[0].Profile.Proxy!.Password=="","proxy secret separate");
+        var alice=migrated.Profiles[0];
+        var bob=UserSettingsStore.SaveLogin(dir,legacy with {User="bob",Password="bob-secret"});
+        var other=UserSettingsStore.SaveLogin(dir,legacy with {Port=2024});
+        Check(UserSettingsStore.Load(dir).Profiles.Count==3,"different user/port");
+        var updated=UserSettingsStore.SaveLogin(dir,legacy with {Password="new-secret"});
+        Check(updated.Id==alice.Id&&UserSettingsStore.Load(dir).Profiles.Count==3,"same primary updates");
+        Check(!UserSettingsStore.SameLoginRoute(legacy,legacy with {SecondaryHost="changed.invalid"}),"secondary route cannot reuse secret");
+        Check(!UserSettingsStore.SameLoginRoute(legacy,legacy with {SecondaryPort=22}),"active secondary port changes route");
+        Check(UserSettingsStore.SameLoginRoute(legacy with {SecondaryHost="",SecondaryPort=2023},legacy with {SecondaryHost="",SecondaryPort=22}),"inactive secondary port is not part of route");
+        Check(!UserSettingsStore.SameLoginRoute(legacy,legacy with {SecondaryHost=""}),"removing active secondary changes route");
+        Check(!UserSettingsStore.SameLoginRoute(legacy,legacy with {Proxy=null}),"proxy route cannot reuse secret");
+        Check(!UserSettingsStore.SameLoginRoute(legacy,legacy with {User="bob"}),"primary user cannot reuse secret");
+        var advanced=migrated.Advanced with {SecondaryPort=2025};
+        var options=new MainForm.Options(19,11,32,true,false,true,true,true,true);
+        UserSettingsStore.SaveAdvanced(dir,advanced,options);
+        var reopened=UserSettingsStore.Load(dir);
+        Check(reopened.Advanced==advanced&&reopened.Options==options,"advanced persisted");
+        Check(reopened.Profiles.Count==3,"saving advanced keeps logins");
+        UserSettingsStore.Select(dir,bob.Id);
+        Check(UserSettingsStore.Load(dir).LastId==bob.Id,"selection persisted");
+        UserSettingsStore.Remove(dir,bob.Id);
+        var remaining=UserSettingsStore.Load(dir);
+        Check(remaining.Profiles.Count==2&&remaining.LastId==null&&remaining.Advanced==advanced&&remaining.Options==options,"delete only selected login");
+        Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(dir,"settings.dpapi"))).Contains("fixture-proxy-secret"),"encrypted proxy secret");
+        Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(dir,"settings.dpapi"))).Contains("new-secret"),"encrypted login secret");
+        Reject<IOException>(()=>UserSettingsStore.Select(dir,Guid.NewGuid()));
+    }
+    static void DialogDirectories()
+    {
+        string dir=Path.Combine(root,"dialog-history"),up=Path.Combine(dir,"upload"),down=Path.Combine(dir,"download"),fallback=Path.Combine(dir,"fallback");
+        Directory.CreateDirectory(up);Directory.CreateDirectory(down);Directory.CreateDirectory(fallback);
+        var old=UserSettingsStore.Load(dir);
+        // Simulate the 1.7.0.6 JSON shape, with no history properties at all.
+        byte[] legacy=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {old.Schema,old.Profiles,old.LastId,old.Advanced,old.Options});
+        File.WriteAllBytes(Path.Combine(dir,"settings.dpapi"),System.Security.Cryptography.ProtectedData.Protect(legacy,null,System.Security.Cryptography.DataProtectionScope.CurrentUser));
+        old=UserSettingsStore.Load(dir);
+        Check(old.LastUploadDirectory==null&&old.LastDownloadDirectory==null,"old settings default to no history");
+        var profile=UserSettingsStore.SaveLogin(dir,new("sftp","example.invalid",22,"alice","fixture","/"));
+        var options=old.Options with {Down=16,Verify=true};
+        UserSettingsStore.SaveAdvanced(dir,old.Advanced,options);
+        UserSettingsStore.SaveDialogDirectory(dir,up,true);
+        UserSettingsStore.SaveDialogDirectory(dir,down,false);
+        var loaded=UserSettingsStore.Load(dir);
+        Check(loaded.LastUploadDirectory==up&&loaded.LastDownloadDirectory==down,"independent persisted history");
+        Check(loaded.Options==options&&loaded.LastId==profile.Id,"history preserves options and login");
+        UserSettingsStore.SaveAdvanced(dir,old.Advanced,options with {Down=8});
+        loaded=UserSettingsStore.Load(dir);
+        Check(loaded.LastUploadDirectory==up&&loaded.LastDownloadDirectory==down,"saving options preserves history");
+        Check(MainForm.PreferredDialogDirectory(down,fallback,_=>false)==down,"prefer previous directory");
+        Check(MainForm.PreferredDialogDirectory(down,fallback,p=>p==down)==fallback,"exclude cache-like directory");
+        Directory.Delete(down);
+        Check(MainForm.PreferredDialogDirectory(down,fallback,_=>false)==fallback,"removed directory falls back");
+        Check(MainForm.PreferredDialogDirectory("relative",fallback,_=>false)==fallback,"reject relative history");
+        Check(MainForm.PreferredDialogDirectory(@"\\invalid.example\share",fallback,_=>false)==fallback,"UNC history not reopened");
+        Check(MainForm.PreferredDialogDirectory(down,"",_=>false)==null,"use OS default if no valid candidate");
+    }
+    static void OptionalPorts()
+    {
+        using var empty=System.Text.Json.JsonDocument.Parse("{}");
+        using var invalid=System.Text.Json.JsonDocument.Parse("{\"secondaryPort\":0}");
+        using var valid=System.Text.Json.JsonDocument.Parse("{\"secondaryPort\":2022}");
+        using var absent=System.Text.Json.JsonDocument.Parse("{\"secondaryPort\":null}");
+        Check(MainForm.ReadSecondaryPort(empty.RootElement,"")==22,"inactive absent port");
+        Check(MainForm.ReadSecondaryPort(invalid.RootElement,"")==22,"inactive invalid port ignored");
+        Check(MainForm.ReadSecondaryPort(empty.RootElement,"host.invalid")==22,"active missing port defaults");
+        Check(MainForm.ReadSecondaryPort(absent.RootElement,"host.invalid")==22,"active null port defaults");
+        Check(MainForm.ReadSecondaryPort(valid.RootElement,"host.invalid")==2022,"active custom port retained");
+        Reject<ArgumentException>(()=>MainForm.ReadSecondaryPort(invalid.RootElement,"host.invalid"));
     }
     static void Credentials()
     {
@@ -629,6 +800,33 @@ internal static class Program
         st.EndOptionalVerification();Check(!st.CanSkip,"skip closed");st.MarkVerificationSkipped();st.SetPhase(TransferPhase.Completed);Check(st.Phase.Label=="Completed (SHA-256 skipped)","honest completion label");
         st.DisableControls();Check(!st.CanReset&&!st.CanSkip,"controls disabled at end");
         var q=new ChunkWork(2);Check(q.TryTake(out var first)&&first.Index==0&&first.Attempt==1,"first chunk");Check(q.TryTake(out var second)&&second.Index==1,"second chunk");q.Retry(first);q.Complete();Check(!q.Done&&q.TryTake(out var retried)&&retried.Index==0&&retried.Attempt==2,"requeue ownership");q.Complete();Check(q.Done&&!q.TryTake(out _),"exactly two completions");
+    }
+    static void VerificationStrategies()
+    {
+        var state=new TransferState(1);
+        var ct=CancellationToken.None;
+        bool enabled=true;
+        var digest=new byte[32];
+        Check(VerificationPolicy.AttemptServer(ref enabled,true,()=>digest,state,ct)==digest&&enabled,"successful server digest");
+        Check(VerificationPolicy.AttemptServer(ref enabled,true,()=>throw new ServerDigestUnavailable("fixture"),state,ct)==null&&!enabled,"auto fallback");
+        enabled=true;
+        Reject<ServerDigestUnavailable>(()=>VerificationPolicy.AttemptServer(ref enabled,false,()=>throw new ServerDigestUnavailable("fixture"),state,ct));
+        int attempts=0;
+        Check(VerificationPolicy.AttemptServer(ref enabled,false,()=>++attempts==1?throw new ServerDigestUnavailable("fixture"):digest,state,ct,(_,retry)=>retry?VerificationDecision.RetryServer:VerificationDecision.Stop)==digest&&attempts==2,"retry without payload replay");
+        attempts=0;
+        Reject<ServerDigestUnavailable>(()=>VerificationPolicy.AttemptServer(ref enabled,false,()=>{attempts++;throw new ServerDigestUnavailable("fixture");},state,ct,(_,retry)=>retry?VerificationDecision.RetryServer:VerificationDecision.Stop));
+        Check(attempts==2,"retry bounded");
+        Reject<IOException>(()=>VerificationPolicy.AttemptServer(ref enabled,true,()=>throw new IOException("mismatch"),state,ct));
+        Reject<HostKeyException>(()=>VerificationPolicy.AttemptServer(ref enabled,true,()=>throw new HostKeyException("unexpected","expected",new IOException()),state,ct));
+        using var stop=new CancellationTokenSource();stop.Cancel();
+        Reject<OperationCanceledException>(()=>VerificationPolicy.AttemptServer(ref enabled,true,()=>digest,state,stop.Token));
+        Check(enabled,"failure cannot relax verification");
+        state.SetVerificationPhase(TransferPhase.LocalVerification,100);
+        Check(state.Verifying&&state.VerificationTotal==100&&state.VerificationDone==0,"local phase");
+        state.VerificationDone=100;
+        state.SetVerificationPhase(TransferPhase.ReadbackVerification,100);
+        Check(state.Verifying&&state.VerificationDone==0,"readback phase resets progress");
+        Check(ServerHash.Deadline(1,true)==TimeSpan.FromSeconds(30)&&ServerHash.Deadline(1,false)<ServerHash.Deadline(1L<<33,false),"size-aware deadline");
     }
     static void HashCommands()
     {
@@ -826,17 +1024,19 @@ internal static class Program
         var valid=CliProgram.Parse([..get,"--workers","64","--chunk","256","--resume","--verify","--secondary-host","::1","--secondary-host-key",pin],_=>null);
         Check(valid.Workers==64&&valid.Chunk==256L*1048576&&valid.Resume&&valid.Verify&&valid.SecondaryHost=="::1","multi-stream CLI");
         Check(CliProgram.Parse(http,_=>null).Workers==8,"default workers");
+        Check(CliProgram.Parse([..get,"--verify","--auto-hash"],_=>null).AutoHash,"explicit CLI auto");
+        Check(CliProgram.Parse([..get,"--secondary-host","example.test","--secondary-host-key",pin],_=>null).SecondaryHost=="example.test","dual accepted; engine forces verification");
         Check(CliProgram.Parse(["http","--url-env","--output","file.bin"],name=>name=="MS_SFTP_URL"?"https://example.test/a?token=hidden":null).Url.Contains("token=hidden"),"environment URL");
         foreach(string[] invalid in new string[][] {
             [..http,"--password","secret"],[..http,"--workers","65"],[..http,"--workers","0"],[..http,"--workers","8","--workers","9"],
             [..http,"--chunk","257"],[..http,"--sha256","bad"],[..http,"--url-env"],[..http,"--proxy-kind","http"],[..http,"--fixed"],
-            [..get,"--secondary-host","example.test","--secondary-host-key",pin],[..get,"--server-hash"],
+            [..get,"--secondary-host","example.test"],[..get,"--server-hash"],[..get,"--auto-hash"],[..get,"--verify","--server-hash","--auto-hash"],
             ["get","--host","example.test","--user","me","--remote","/file","--output","file.bin"],
             ["get","--host","example.test","--user","me","--host-key","SHA256:bad","--remote","/file","--output","file.bin"],
             ["get","--host","example.test","--user","me","--host-key",pin,"--remote","/../file","--output","file.bin"],
             ["put","--host","example.test","--user","me","--host-key",pin,"--remote","/file","--input","file.bin","--resume"]
         })Reject<CliProgram.Usage>(()=>CliProgram.Parse(invalid,_=>null));
-        foreach(string cmd in new[]{"","http","get","put","ls"}){
+        foreach(string cmd in new[]{"","http","get","put","ls","network"}){
             using var a=new StringWriter();using var b=new StringWriter();using var err=new StringWriter();
             string[] prefix=cmd==""?[]:[cmd];
             Check(CliProgram.Run([..prefix,"-h"],a,err,CancellationToken.None,root).GetAwaiter().GetResult()==0,"short help");

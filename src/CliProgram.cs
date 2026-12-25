@@ -21,7 +21,7 @@ internal static class CliProgram
     internal sealed record Options(string Command, string Local, string Remote, string Url,
         string Host, int Port, string User, string Fingerprint, string Key,
         string SecondaryHost, int SecondaryPort, string SecondaryFingerprint,
-        int Workers, long Chunk, bool Resume, bool Verify, bool Adaptive, bool ServerHash,
+        int Workers, long Chunk, bool Resume, bool Verify, bool Adaptive, bool ServerHash,bool AutoHash,
         byte[]? Digest, bool Quiet, string ProxyKind, string ProxyHost, int ProxyPort, string ProxyUser);
 
     static readonly string[] Commands = ["http", "get", "put", "ls"];
@@ -73,6 +73,14 @@ internal static class CliProgram
                 +"  --output FILE      Exact new local file path (parent must exist).\n"+sftp+"\n"+transfer+"\n"+resume+"\n"+SftpTransferHelp(),
             "put" => "Usage: MS-SFTP-cli put --host HOST --user USER --host-key SHA256:… --remote /FILE --input FILE [options]\n"
                 +"  --input FILE       Existing regular local file.\n"+sftp+"\n"+transfer+"\n"+SftpTransferHelp(),
+            "network" => """
+                Usage: MS-SFTP-cli network [--host HOST [--port PORT]]
+                  Without --host: local network inventory only (no external requests).
+                  With --host: bounded direct TCP probes using discovered source IPs.
+                  --port PORT          Destination TCP port (default 22).
+                  No SSH authentication, proxy use, payload or network configuration changes.
+                  TCP success is not proof of WAN identity or SSH host key.
+                """,
             "ls" => "Usage: MS-SFTP-cli ls --host HOST --user USER --host-key SHA256:… --remote /DIR [options]\n"+sftp,
             _ => """
                 MS-SFTP CLI — Multi-Stream SFTP for Windows
@@ -82,6 +90,7 @@ internal static class CliProgram
                   get     Download one SFTP file.
                   put     Upload one SFTP file.
                   ls      List an SFTP directory (JSON).
+                  network Discover source addresses; optionally test direct TCP paths.
                   --version, -V    Print the version.
                   --help, -h       Show help.
                 Run MS-SFTP-cli <command> --help for command-specific options.
@@ -91,7 +100,7 @@ internal static class CliProgram
                   MS-SFTP-cli get --host server.example --user me --host-key SHA256:TRUSTED_FINGERPRINT --remote /data/file.zip --output file.zip --verify
                 """
         };
-        return body+"\n"+(command==null?"":common+"\n")+"\n"
+        return body+"\n"+(command==null||command=="network"?"":common+"\n")+"\n"
             +"Transfers do not overwrite existing files or delete sources. Ctrl+C requests cancellation.\n"
             +"stdout: JSON result (ls: JSON entries); stderr: progress and diagnostics.\n"
             +"Exit codes: 0 success, 2 invalid arguments, 3 authentication/host key,\n"
@@ -101,7 +110,8 @@ internal static class CliProgram
 
           --fixed                      Disable adaptive worker limiting.
           --server-hash                Use SSH exec SHA-256 instead of readback; requires --verify.
-          --secondary-host HOST        Optional second endpoint to same storage; requires --verify.
+          --auto-hash                  Prefer server SHA-256; allow full readback on digest failure. Requires --verify.
+          --secondary-host HOST        Optional second endpoint to same storage; forces SHA-256.
           --secondary-port PORT        Secondary SSH port (default 22).
           --secondary-host-key SHA256:… Independent trusted fingerprint (required for second endpoint).
         """;
@@ -130,7 +140,7 @@ internal static class CliProgram
             values.UnionWith(["--url","--output","--sha256"]);
         }else{
             values.UnionWith(SftpValues);
-            if(!list){flags.Add("--server-hash");values.UnionWith(DualValues);values.Add(put?"--input":"--output");}
+            if(!list){flags.Add("--server-hash");flags.Add("--auto-hash");values.UnionWith(DualValues);values.Add(put?"--input":"--output");}
         }
         Dictionary<string,string> opts=new(StringComparer.Ordinal);
         for(int i=1;i<args.Length;i++){
@@ -164,7 +174,7 @@ internal static class CliProgram
         string remote="",url="",host="",user="",pin="",key="",secondary="",secondaryPin="";
         int port=22,secondaryPort=22;
         byte[]? digest=null;
-        bool verify=Has("--verify"),serverHash=Has("--server-hash");
+        bool verify=Has("--verify"),autoHash=Has("--auto-hash"),serverHash=Has("--server-hash")||autoHash;
         if(http){
             if(Has("--url")==Has("--url-env"))throw new Usage("Specify exactly one of --url and --url-env.");
             url=Has("--url-env")?environment("MS_SFTP_URL")??"":Required("--url");
@@ -184,9 +194,10 @@ internal static class CliProgram
                 throw new Usage("Use a safe absolute remote path; no trailing slash except root for ls.");
             if(Has("--secondary-host")){
                 secondary=Host("--secondary-host");secondaryPort=Number("--secondary-port",22,1,65535);secondaryPin=Pin("--secondary-host-key");
-                if(!verify)throw new Usage("--secondary-host requires --verify.");
+                // The engine forces full readback when a secondary endpoint is set.
             }else if(Has("--secondary-port")||Has("--secondary-host-key"))throw new Usage("Secondary endpoint requires --secondary-host.");
-            if(serverHash&&!verify)throw new Usage("--server-hash requires --verify.");
+            if(autoHash&&Has("--server-hash"))throw new Usage("Choose --server-hash or --auto-hash, not both.");
+            if(serverHash&&!verify)throw new Usage("--server-hash / --auto-hash requires --verify.");
         }
         string proxy=Get("--proxy-kind","direct"),proxyHost="",proxyUser="";
         int proxyPort=0;
@@ -195,7 +206,7 @@ internal static class CliProgram
             proxyUser=Has("--proxy-user")?Required("--proxy-user"):"";
         }else if(proxy!="direct"||Has("--proxy-host")||Has("--proxy-port")||Has("--proxy-user"))throw new Usage("Invalid proxy configuration.");
         return new(command,local,remote,url,host,port,user,pin,key,secondary,secondaryPort,secondaryPin,
-            Number("--workers",8,1,64),Number("--chunk",16,1,256)*1048576L,Has("--resume"),verify,!Has("--fixed"),serverHash,
+            Number("--workers",8,1,64),Number("--chunk",16,1,256)*1048576L,Has("--resume"),verify,!Has("--fixed"),serverHash,autoHash,
             digest,Has("--quiet"),proxy,proxyHost,proxyPort,proxyUser);
     }
 
@@ -244,11 +255,48 @@ internal static class CliProgram
         }
     }
 
+    internal static SourceAddressPool.Target? ParseNetwork(string[] args)
+    {
+        string? host=null;int? port=null;
+        for(int i=1;i<args.Length;i++){
+            string flag=args[i];
+            if(i+1>=args.Length)throw new Usage("Missing network option value.");
+            string value=args[++i];
+            if(flag=="--host"&&host==null){
+                if(value.StartsWith('[')&&value.EndsWith(']'))value=value[1..^1];
+                if(value.Length==0||value.Length>253||value.Contains('%')||value.Any(c=>char.IsControl(c)||char.IsWhiteSpace(c))||Uri.CheckHostName(value)==UriHostNameType.Unknown)
+                    throw new Usage("Invalid --host.");
+                host=value;
+            }else if(flag=="--port"&&port==null&&int.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out int n)&&n is >=1 and <=65535)port=n;
+            else throw new Usage("Invalid or duplicate network option. Use network --help.");
+        }
+        if(host==null&&port!=null)throw new Usage("--port requires --host.");
+        return host==null?null:new("P1",host,port??22);
+    }
+    static async Task<int> RunNetwork(string[] args,TextWriter output,TextWriter err,CancellationToken ct)
+    {
+        int code;
+        try{
+            var target=ParseNetwork(args);ct.ThrowIfCancellationRequested();
+            var inventory=await Task.Run(SourceAddressPool.Discover,ct);
+            ct.ThrowIfCancellationRequested();
+            var report=target==null?null:await SourceAddressPool.ProbeAsync(inventory,[target],ct);
+            code=report!=null&&!report.Results.Any(r=>r.Status=="Connected")?4:0;
+            output.WriteLine(JsonSerializer.Serialize(new {ok=code==0,command="network",inventory,report,capturedAt=DateTimeOffset.UtcNow},new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            return code;
+        }catch(Usage ex){err.WriteLine(ex.Message);code=2;}
+        catch(OperationCanceledException){err.WriteLine("Cancelled.");code=130;}
+        catch(Exception){err.WriteLine("Network diagnostics failed.");code=4;}
+        output.WriteLine(JsonSerializer.Serialize(new {ok=false,command="network",exitCode=code}));
+        return code;
+    }
+
     internal static async Task<int> Run(string[] args,TextWriter output,TextWriter err,CancellationToken cancel,string? dataDirOverride=null)
     {
         if(args.Length==0||args is ["--help" or "-h"]){output.WriteLine(Help());return 0;}
         if(args is ["--version" or "-V"]){output.WriteLine(typeof(CliProgram).Assembly.GetName().Version);return 0;}
-        if(args.Length==2&&Commands.Contains(args[0])&&(args[1] is "--help" or "-h")){output.WriteLine(Help(args[0]));return 0;}
+        if(args.Length==2&&(Commands.Contains(args[0])||args[0]=="network")&&(args[1] is "--help" or "-h")){output.WriteLine(Help(args[0]));return 0;}
+        if(args[0]=="network")return await RunNetwork(args,output,err,cancel);
         Options? o=null;TransferState? state=null;
         int code;
         try{
@@ -288,7 +336,7 @@ internal static class CliProgram
                     session.Run(local,o.Chunk,o.Resume,o.Verify,o.Digest,st,ct);
                 }else{
                     await TransferEngine.RunAsync(settings!,local,o.Remote,o.Command=="put",o.Chunk,o.Verify,st,ct,
-                        adaptive:o.Adaptive,serverHash:o.ServerHash,verifyWorkers:o.Workers,resumeDownload:o.Resume);
+                        adaptive:o.Adaptive,serverHash:o.ServerHash,verifyWorkers:o.Workers,resumeDownload:o.Resume,autoHash:o.AutoHash);
                 }
             });
             while(await Task.WhenAny(job,Task.Delay(1000))!=job){
@@ -299,6 +347,7 @@ internal static class CliProgram
             code=0;
         }catch(Usage ex){err.WriteLine(ex.Message);code=2;}
         catch(HttpDirectDownload.Rejected ex){err.WriteLine(SecurityHardening.Visible(ex.Message));code=4;}
+        catch(ServerDigestUnavailable ex){err.WriteLine(ex.Message);code=4;}
         catch(HostKeyException ex){
             err.WriteLine("SSH host key not trusted. Observed fingerprint: "+(ValidFingerprint(ex.Observed)?ex.Observed:"(invalid)"));code=3;
         }

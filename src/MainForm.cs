@@ -25,14 +25,16 @@ internal sealed partial class MainForm : GlassForm
     readonly string dragToken = Guid.NewGuid().ToString("N");
     Options currentOptions = new(8,8,16,false,true,false);
     string draftProtocol="sftp";
-    sealed record AdvancedDraft(string SecondaryHost="",int SecondaryPort=22,string ProxyKind="direct",
+    internal sealed record AdvancedDraft(string SecondaryHost="",int SecondaryPort=22,string ProxyKind="direct",
         string ProxyHost="",int ProxyPort=1080,string ProxyUser="",string ProxyPassword="");
     AdvancedDraft advanced=new();
+    Guid? selectedLoginId;
     RemoteConnection? alternate;
     bool Connected => settings != null || alternate != null;
     readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
     readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web);
     readonly string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MS-SFTP");
+    readonly NetworkAdapterManager networkAdapter;
     Dictionary<string, string> pins = new(StringComparer.OrdinalIgnoreCase);
     ServerSettings? settings;
     string localDir = "", remoteDir = "";
@@ -43,20 +45,22 @@ internal sealed partial class MainForm : GlassForm
     readonly WindowSnapManager windowSnap;
     TransferState? transfer;
     long[] previous = [];
+    readonly long[] previousPath=new long[2];
     string[] lastStates = [];
     long lastTick;
     string lastPhase = "";
     internal record Entry(string Name, string Path, bool Directory, long Size, bool Regular = true, DateTimeOffset? Modified = null);
-    record Options(int Up, int Down, int Chunk, bool Verify, bool Adaptive, bool ServerHash, bool Resume=false,bool Pack=false);
-    internal record Job(string Local, string Remote, bool Directory=false, bool FolderBatch=false, IReadOnlyList<FolderTransfer.Item>? Packed=null,long Size=-1);
+    internal sealed record Options(int Up, int Down, int Chunk, bool Verify, bool Adaptive, bool ServerHash, bool Resume=false,bool Pack=false,bool AutoHash=false);
+    internal record Job(string Local, string Remote, bool Directory=false, bool FolderBatch=false, IReadOnlyList<FolderTransfer.Item>? Packed=null,long Size=-1,bool Overwrite=false);
 
     public MainForm()
     {
+        networkAdapter=new NetworkAdapterManager(dataDir);
         I18n.Load(dataDir);
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
         windowSnap.Attach(this);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.7.0.3";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.1.0";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -89,6 +93,8 @@ internal sealed partial class MainForm : GlassForm
         {
             Directory.CreateDirectory(dataDir);
             TransferBudget.Load(dataDir);
+            try{var saved=UserSettingsStore.Load(dataDir);advanced=saved.Advanced;currentOptions=saved.Options;selectedLoginId=saved.LastId;lastDownloadDirectory=saved.LastDownloadDirectory;lastUploadDirectory=saved.LastUploadDirectory;}
+            catch(Exception ex){EnqueueLog(I18n.T("無法讀取儲存的登入資料：")+ex.Message,"error");}
             // Run before any drag sessions can start. Other running instances hold leases.
             try { int removed=await Task.Run(()=>{Cache.EnsureRoot();return Cache.Sweep(TransferBudget.CacheTtl);});
                 if(removed>0)EnqueueLog(I18n.F("已清理 {0} 個過期拖曳暫存工作階段。",removed),"info"); }
@@ -136,8 +142,8 @@ internal sealed partial class MainForm : GlassForm
     }
     static bool CanReceive(string id,string type)=>id=="preview"?type is "language" or "theme":type switch {
         "log"=>id=="logs", "job" or "stats"=>id=="transfer",
-        "cache" or "windows" or "clearPassword" or "profile" or "forgot" or "keySelected"=>id=="connection",
-        "advanced" or "advancedStatus"=>id=="advanced", "urlOptions" or "urlProxy" or "urlNotice" or "urlAccepted"=>id=="url", "clearSavedLogin"=>id=="connection", _=>true
+        "cache" or "windows" or "clearPassword" or "profiles" or "newProfile" or "profile" or "forgot" or "keySelected"=>id=="connection",
+        "advanced" or "advancedStatus" or "networkDiagnostics" or "networkAdapterStatus"=>id=="advanced", "urlOptions" or "urlProxy" or "urlNotice" or "urlAccepted"=>id=="url", "clearSavedLogin"=>id=="connection", _=>true
     };
     int queuedLogs,droppedLogs;
     void EnqueueLog(string message,string level)
@@ -172,12 +178,12 @@ internal sealed partial class MainForm : GlassForm
         }
         finally {drainingLogs=false;}
     }
-    void State(){Send("state",new {busy,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,cancelId=cancellationScope.Id,directUrlActive,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
+    void State(){Send("state",new {busy,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,cancelId=cancellationScope.Id,directUrlActive,networkProbeAvailable=SourceAddressPool.Targets(settings).Length>0,networkAdapterActive=networkAdapter.ActiveLease!=null,networkAdapterNoExternal,networkAdapterBlockedSwitch,networkAdapterBlockedMessage,networkAdapterStale=networkAdapter.StaleLeases().Length,networkAdapterOwnedElsewhere=networkAdapter.ForeignActiveLeases().Length>0,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
     void PublishWindows()=>Send("windows",windows.ToDictionary(x=>x.Key,x=>x.Value.Form.Visible));
     async Task Toggle(string id,bool showOnly=false)
     {
         if(exitRequested||id is not ("local" or "remote" or "transfer" or "logs" or "advanced" or "url" or "preview")||(id=="url"&&busy&&!directUrlActive)) return;
-        if(windows.TryGetValue(id,out var existing)) { if(existing.Form.Visible&&!showOnly) existing.Form.Hide(); else {existing.Form.Show(); if(existing.Form.WindowState==FormWindowState.Minimized) existing.Form.WindowState=FormWindowState.Normal; existing.Form.Activate();if(id=="advanced")PublishAdvanced();if(id=="url"&&!directUrlActive)PublishUrlOptions();if(id=="preview")PublishPreview();} PublishWindows(); return; }
+        if(windows.TryGetValue(id,out var existing)) { if(existing.Form.Visible&&!showOnly) existing.Form.Hide(); else {existing.Form.Show(); if(existing.Form.WindowState==FormWindowState.Minimized) existing.Form.WindowState=FormWindowState.Normal; existing.Form.Activate();if(id=="advanced"){PublishAdvanced();State();}if(id=="url"&&!directUrlActive)PublishUrlOptions();if(id=="preview")PublishPreview();} PublishWindows(); return; }
         var title=id switch {"local"=>I18n.T("本機 Local"),"remote"=>I18n.T("遠端 Remote"),"transfer"=>I18n.T("傳輸狀態 Transfer"),"advanced"=>I18n.T("進階設定"),"url"=>I18n.T("從 URL 下載"),"preview"=>I18n.T("快速預覽"),_=>I18n.T("狀態記錄 Session Log")};
         var f=new GlassForm {Text="MS SFTP · "+title, Width=id=="preview"?840:id=="logs"?750:650, Height=id=="preview"?620:id=="logs"?350:id=="url"?365:500,MinimumSize=new Size(330,220),StartPosition=FormStartPosition.WindowsDefaultLocation,ShowInTaskbar=true};
         f.Icon=AppIcon;windowSnap.Attach(f);
@@ -243,7 +249,7 @@ internal sealed partial class MainForm : GlassForm
         if(id is "local" or "remote"){bool local=id=="local";To(id,PackPane(local));}
         if(id=="logs") foreach(var line in logs) To(id,line);
         if(id=="connection") RestoreLogin(true);
-        if(id=="advanced")PublishAdvanced();
+        if(id=="advanced"){PublishAdvanced();State();}
         if(id=="url")PublishUrlOptions();
     }
     void PublishAdvanced()
@@ -253,34 +259,76 @@ internal sealed partial class MainForm : GlassForm
             advanced.ProxyPort,advanced.ProxyUser,hasProxyPassword=advanced.ProxyPassword.Length>0,options=currentOptions
         }));
     }
-    void RestoreLogin(bool initializeAdvanced=false)
+    void PublishProfiles(UserSettings data)
+    {
+        // Do not serialize the credential-bearing records into WebView.
+        To("connection",Pack("profiles",new {selectedId=selectedLoginId?.ToString("D")??"",
+            items=data.Profiles.Select(p=>new {id=p.Id.ToString("D"),p.Profile.Protocol,p.Profile.Host,p.Profile.Port,p.Profile.User,p.Profile.Root})}));
+    }
+    LoginProfile WithCurrentRoute(LoginProfile profile)
+    {
+        string protocol=profile.Protocol;
+        var proxy=protocol=="smb"||advanced.ProxyKind=="direct"?null:ProxySettings.Create(protocol,advanced.ProxyKind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
+        return profile with {Proxy=proxy,SecondaryHost=protocol=="sftp"?advanced.SecondaryHost:"",
+            SecondaryPort=protocol=="sftp"?advanced.SecondaryPort:22};
+    }
+    void PublishLogin(SavedLogin saved)
+    {
+        var profile=saved.Profile;
+        bool reusable=false;
+        try{reusable=UserSettingsStore.SameLoginRoute(profile,WithCurrentRoute(profile));}catch(ArgumentException){}
+        draftProtocol=profile.Protocol;State();PublishAdvanced();
+        To("connection",Pack("profile",new {id=saved.Id.ToString("D"),profile.Protocol,profile.Host,profile.Port,profile.User,profile.Root,
+            profile.KeyPath,hasSavedPassword=reusable,routeChanged=!reusable}));
+    }
+    void RestoreLogin(bool initialize=false)
     {
         try{
-            var profile=CredentialStore.Load(dataDir);
-            if(profile==null)return;
-            if(initializeAdvanced){
-                draftProtocol=profile.Protocol;
-                advanced=new(profile.SecondaryHost,profile.SecondaryPort,profile.Proxy?.Kind??"direct",
-                    profile.Proxy?.Host??"",profile.Proxy?.Port??1080,profile.Proxy?.User??"",profile.Proxy?.Password??"");
-                State();PublishAdvanced();
-            }
-            To("connection",Pack("profile",new {profile.Protocol,profile.Host,profile.Port,profile.User,profile.Root,profile.KeyPath,hasSavedPassword=true}));
+            var data=UserSettingsStore.Load(dataDir);
+            if(initialize)selectedLoginId=data.LastId;
+            var found=data.Profiles.FirstOrDefault(p=>p.Id==selectedLoginId);
+            if(found==null)selectedLoginId=null;
+            PublishProfiles(data);
+            if(found!=null)PublishLogin(found);
         }catch(Exception ex){Log(I18n.T("無法讀取儲存的登入資料：")+ex.Message,"error");}
+    }
+    void SelectLogin(JsonElement e)
+    {
+        string id=Str(e,"profileId");
+        Guid? wanted=id==""?null:Guid.TryParseExact(id,"D",out var g)?g:throw new ArgumentException("Invalid profile ID.");
+        var data=UserSettingsStore.Select(dataDir,wanted);
+        selectedLoginId=wanted;
+        PublishProfiles(data);
+        if(wanted.HasValue)PublishLogin(data.Profiles.Single(p=>p.Id==wanted));
+        else {draftProtocol="sftp";State();PublishAdvanced();To("connection",Pack("newProfile",new{}));}
+    }
+    void ForgetLogin(JsonElement e)
+    {
+        if(!Guid.TryParseExact(Str(e,"profileId"),"D",out var id))return;
+        var saved=UserSettingsStore.Load(dataDir).Profiles.FirstOrDefault(p=>p.Id==id);
+        if(saved==null)return;
+        if(MessageBox.Show(this,I18n.F("刪除儲存的連線 {0}？",SecurityHardening.Visible(saved.Profile.User+"@"+saved.Profile.Host+":"+saved.Profile.Port)),
+            I18n.T("刪除所選連線"),MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        var data=UserSettingsStore.Remove(dataDir,id);
+        if(selectedLoginId==id)selectedLoginId=null;
+        PublishProfiles(data);To("connection",Pack("forgot",new{}));
+        Log(I18n.T("已移除儲存的登入資料。"));
     }
     void ApplyAdvanced(JsonElement e)
     {
         var options=ReadOptions(e);
+        if(options.AutoHash&&(!options.Verify||!options.ServerHash))throw new ArgumentException("Invalid verification strategy.");
+        var next=advanced;
         if(!Connected){
-            string secondary=Str(e,"secondaryHost").Trim();
-            int secondaryPort=Int(e,"secondaryPort",1,65535);
-            if(draftProtocol=="sftp" && secondary.Length>0 &&
-                (secondary.Length>253||Uri.CheckHostName(secondary)==UriHostNameType.Unknown))
-                throw new ArgumentException(I18n.T("輔助 SFTP 主機不合法。"));
-            var next=advanced;
-            if(draftProtocol=="sftp")next=next with {SecondaryHost=secondary,SecondaryPort=secondaryPort};
+            if(draftProtocol=="sftp"){
+                string secondary=Str(e,"secondaryHost").Trim();
+                if(secondary.Length>0&&(secondary.Length>253||Uri.CheckHostName(secondary)==UriHostNameType.Unknown))
+                    throw new ArgumentException(I18n.T("輔助 SFTP 主機不合法。"));
+                next=next with {SecondaryHost=secondary,SecondaryPort=ReadSecondaryPort(e,secondary)};
+            }
             if(draftProtocol!="smb"){
                 string kind=Str(e,"proxyKind"),host=Str(e,"proxyHost").Trim(),user=Str(e,"proxyUser");
-                int port=Int(e,"proxyPort",1,65535);
+                int port=kind=="direct"?1080:Int(e,"proxyPort",1,65535);
                 string password=Str(e,"proxyPassword");
                 bool same=kind==advanced.ProxyKind && string.Equals(host,advanced.ProxyHost,StringComparison.OrdinalIgnoreCase)
                     && port==advanced.ProxyPort && user==advanced.ProxyUser;
@@ -289,24 +337,33 @@ internal sealed partial class MainForm : GlassForm
                 next=next with {ProxyKind=proxy?.Kind??"direct",ProxyHost=proxy?.Host??"",ProxyPort=port,
                     ProxyUser=proxy?.User??"",ProxyPassword=proxy?.Password??""};
             }
-            if(next.SecondaryHost!=advanced.SecondaryHost||next.SecondaryPort!=advanced.SecondaryPort||
-                next.ProxyKind!=advanced.ProxyKind||next.ProxyHost!=advanced.ProxyHost||
-                next.ProxyPort!=advanced.ProxyPort||next.ProxyUser!=advanced.ProxyUser)
-                To("connection",Pack("clearSavedLogin",new{}));
-            advanced=next;
         }
+        // Commit settings before changing runtime state, and never couple them
+        // to a login profile or the "remember login" checkbox.
+        UserSettingsStore.SaveAdvanced(dataDir,next,options);
+        if(next.SecondaryHost!=advanced.SecondaryHost||(next.SecondaryHost.Length>0&&next.SecondaryPort!=advanced.SecondaryPort)||
+            next.ProxyKind!=advanced.ProxyKind||next.ProxyHost!=advanced.ProxyHost||
+            (next.ProxyKind!="direct"&&next.ProxyPort!=advanced.ProxyPort)||next.ProxyUser!=advanced.ProxyUser)
+            To("connection",Pack("clearSavedLogin",new{}));
+        advanced=next;
         currentOptions=options;
         PublishAdvanced();
         To("url",Pack("urlProxy",new {hasProxy=advanced.ProxyKind!="direct"}));
-        To("advanced",Pack("advancedStatus",new {message=I18n.T("已套用")}));
+        To("advanced",Pack("advancedStatus",new {message=I18n.T("已套用並儲存")}));
     }
     void SetBusy(bool value) { busy = value; State(); RefreshTrayStatus(); }
     static string Str(JsonElement e, string name) => e.GetProperty(name).GetString() ?? "";
     static int Int(JsonElement e, string name, int min, int max) { var n = e.GetProperty(name).GetInt32(); if (n < min || n > max) throw new ArgumentException($"{name}: {min}–{max}"); return n; }
-    static Options ReadOptions(JsonElement e) => new(Int(e,"up",1,64), Int(e,"down",1,64), Int(e,"chunk",1,256), e.GetProperty("verify").GetBoolean(),e.TryGetProperty("adaptive",out var a)&&a.GetBoolean(),e.TryGetProperty("serverHash",out var h)&&h.GetBoolean(),e.TryGetProperty("resume",out var r)&&r.GetBoolean(),e.TryGetProperty("pack",out var p)&&p.GetBoolean());
+    internal static int ReadSecondaryPort(JsonElement e,string host)
+    {
+        if(string.IsNullOrWhiteSpace(host))return 22;
+        if(!e.TryGetProperty("secondaryPort",out var value)||value.ValueKind==JsonValueKind.Null)return 22;
+        return Int(e,"secondaryPort",1,65535);
+    }
+    static Options ReadOptions(JsonElement e) => new(Int(e,"up",1,64), Int(e,"down",1,64), Int(e,"chunk",1,256), e.GetProperty("verify").GetBoolean(),e.TryGetProperty("adaptive",out var a)&&a.GetBoolean(),e.TryGetProperty("serverHash",out var h)&&h.GetBoolean(),e.TryGetProperty("resume",out var r)&&r.GetBoolean(),e.TryGetProperty("pack",out var p)&&p.GetBoolean(),e.TryGetProperty("autoHash",out var ah)&&ah.GetBoolean());
     internal static bool AllowedAction(string id,string action)=>action=="ready"||(id switch {
-        "connection"=>action is "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "forget" or "layout" or "downloadUrl" or "theme",
-        "advanced"=>action is "advancedApply" or "advancedReset",
+        "connection"=>action is "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "selectProfile" or "forget" or "layout" or "downloadUrl" or "theme",
+        "advanced"=>action is "advancedApply" or "advancedReset" or "networkDiscover" or "networkProbe" or "networkAdapterStart" or "networkAdapterStop" or "networkAdapterCleanup",
         "url"=>action is "directDownload" or "cancel",
         "local"=>action is "manage" or "local" or "selection" or "nativeDrag" or "upload" or "download" or "preview",
         "remote"=>action is "manage" or "remote" or "selection" or "nativeDrag" or "upload" or "download" or "pickUpload" or "saveDownload" or "externalDrop" or "dropError" or "preview",
@@ -325,7 +382,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.7.0.3 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.1.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
@@ -366,7 +423,8 @@ internal sealed partial class MainForm : GlassForm
                 if(p is "sftp" or "smb" or "ftp" or "ftps" or "http" or "https"){draftProtocol=p;State();}
                 return;
             }
-            if(action=="forget" && id=="connection" && !busy && !Connected) {CredentialStore.Forget(dataDir);advanced=advanced with {ProxyPassword=""};PublishAdvanced();To(id,Pack("forgot",new{}));Log(I18n.T("已移除儲存的登入資料。"));return;}
+            if(action=="selectProfile"&&id=="connection"&&!busy&&!Connected){SelectLogin(e);return;}
+            if(action=="forget"&&id=="connection"&&!busy&&!Connected){ForgetLogin(e);return;}
             if(id=="transfer" && action is ("resetConnections" or "skipVerification")){
                 if(transfer is {} current && cancellation is {IsCancellationRequested:false}
                     && e.TryGetProperty("controlId",out var controlId) && controlId.ValueKind==JsonValueKind.String){
@@ -388,6 +446,10 @@ internal sealed partial class MainForm : GlassForm
             }
             if(action=="dropError"&&id=="remote"){Log(I18n.T("WebView2 拖放失敗：")+Str(e,"message")+I18n.T("；可改拖至遠端窗口底部的原生拖放區。"),"warn");return;}
             if (busy) {if(action is "externalDrop" or "upload" or "download")Log(I18n.T("目前有傳輸任務，未接受拖放。"),"warn");return;}
+            if(action is "networkDiscover" or "networkProbe"){await RefreshNetworkDiagnostics(action=="networkProbe");return;}
+            if(action=="networkAdapterStart"){await StartTemporaryNetworkAdapter(Str(e,"switchName"));return;}
+            if(action=="networkAdapterStop"){await StopTemporaryNetworkAdapter();return;}
+            if(action=="networkAdapterCleanup"){await CleanupStaleNetworkAdapter();return;}
             if(action=="advancedReset" && id=="advanced"){PublishAdvanced();return;}
             if(action=="advancedApply" && id=="advanced"){ApplyAdvanced(e);return;}
             switch (action)
@@ -478,10 +540,13 @@ internal sealed partial class MainForm : GlassForm
         var proxy=kind=="direct"?null:ProxySettings.Create(protocol,kind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
         bool useServer=e.TryGetProperty("useSavedPassword",out var use)&&use.ValueKind==JsonValueKind.True&&password.Length==0;
         if(useServer){
-            var saved=CredentialStore.Load(dataDir);
-            if(saved==null||saved.Protocol!=protocol||saved.Host!=host||saved.Port!=port||saved.User!=user||saved.Root!=root||saved.SecondaryHost!=secondary||saved.SecondaryPort!=secondaryPort||saved.KeyPath!=keyPath||!ProxySettings.SameRoute(saved.Proxy,proxy))
+            var requested=new LoginProfile(protocol,host,port,user,"",root,proxy,secondary,secondaryPort,keyPath);
+            if(!Guid.TryParseExact(Str(e,"profileId"),"D",out var savedId)||savedId!=selectedLoginId)
                 throw new IOException(I18n.T("儲存的登入資料與目前連線不符，請重新輸入密碼。"));
-            password=saved.Password;
+            var saved=UserSettingsStore.Load(dataDir).Profiles.FirstOrDefault(p=>p.Id==savedId);
+            if(saved==null||!UserSettingsStore.SameLoginRoute(saved.Profile,requested))
+                throw new IOException(I18n.T("儲存的登入資料與目前連線不符，請重新輸入密碼。"));
+            password=saved.Profile.Password;
         }
         var profile=new LoginProfile(protocol,host,port,user,password,root,proxy,secondary,secondaryPort,keyPath);
         if(proxy!=null)Log(I18n.F("使用 Proxy：{0} {1}:{2}",proxy.Kind,proxy.Host,proxy.Port));
@@ -537,7 +602,12 @@ internal sealed partial class MainForm : GlassForm
     }
     void SaveLogin(LoginProfile profile,bool remember)
     {
-        try {if(remember) CredentialStore.Save(dataDir,profile); else CredentialStore.Forget(dataDir);}
+        try {
+            // Unchecking remember must not erase another saved profile.
+            if(remember)selectedLoginId=UserSettingsStore.SaveLogin(dataDir,profile).Id;
+            else selectedLoginId=null;
+            PublishProfiles(UserSettingsStore.Load(dataDir));
+        }
         catch(Exception ex){Log(I18n.T("登入成功，但無法更新密碼儲存：")+ex.Message,"warn");}
     }
     async Task ConnectAlternate(LoginProfile p,bool remember)
@@ -578,13 +648,20 @@ internal sealed partial class MainForm : GlassForm
             cancellation=scan;SetBusy(true);Log(I18n.T("正在掃描資料夾…"));
             try{scan.CancelAfter(TransferBudget.JobDeadline);plan=await Task.Run(()=>s!=null?FolderTransfer.Prepare(s,entries,lb,rb,up,scan.Token):FolderTransfer.Prepare(other!,entries,lb,rb,up,scan.Token));scan.Token.ThrowIfCancellationRequested();
                 if(up&&plan.Any(x=>IsExportCachePath(x.Local)))throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));
-                if(currentOptions.Pack&&s!=null&&entries.Count==1&&entries[0].Directory)packed=await Task.Run(()=>(up?PackedTransfer.Eligible(plan):PackedTransfer.EligibleDownload(plan))&&PackedTransfer.Probe(s,rb,scan.Token));}
+                if(plan.Any(x=>x.Overwrite)){
+                    string prompt=I18n.F("目的地已有 {0} 個同名資料夾及 {1} 個同名檔案。合併資料夾並覆寫這些檔案？其他目的地檔案與來源均會保留。",plan.Count(x=>x.Overwrite&&x.Directory),plan.Count(x=>x.Overwrite&&!x.Directory));
+                    if(up&&s!=null&&plan.Any(x=>x.Overwrite&&!x.Directory))
+                        prompt+="\n\n"+I18n.T("若 SFTP 伺服器不支援原子覆寫，將先暫存原檔，再提交新檔。目的名稱可能短暫不存在；確認成功後自動清理本次備份，失敗時保留。");
+                    if(MessageBox.Show(this,prompt,I18n.T("合併並覆寫"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){Log(I18n.T("傳輸已取消。"),"warn");return;}
+                    scan.Token.ThrowIfCancellationRequested();
+                }
+                if(!plan.Any(x=>x.Overwrite)&&currentOptions.Pack&&s!=null&&entries.Count==1&&entries[0].Directory)packed=await Task.Run(()=>(up?PackedTransfer.Eligible(plan):PackedTransfer.EligibleDownload(plan))&&PackedTransfer.Probe(s,rb,scan.Token));}
             catch(OperationCanceledException){Log(I18n.T("傳輸已取消。"),"warn");return;}
             finally{cancellation=null;SetBusy(false);}
         }
         Log(I18n.F("資料夾佇列：{0} 個資料夾、{1} 個檔案。",plan.Count(x=>x.Directory),plan.Count(x=>!x.Directory)));
         if(packed){Log(I18n.T("已選擇自動封裝傳輸。"));await TransferJobs([new Job(plan[0].Local,plan[0].Remote,false,true,plan)],up,currentOptions);}
-        else await TransferJobs(plan.Select(x=>new Job(x.Local,x.Remote,x.Directory,true,Size:x.Size)).ToList(),up,currentOptions);
+        else await TransferJobs(plan.Select(x=>new Job(x.Local,x.Remote,x.Directory,true,Size:x.Size,Overwrite:x.Overwrite)).ToList(),up,currentOptions);
     }
     async Task<bool> TransferJobs(List<Job> jobs,bool up,Options opt,bool move=false,bool export=false)
     {
@@ -597,7 +674,11 @@ internal sealed partial class MainForm : GlassForm
             string prompt=up&&s!=null?I18n.F("只有在你信任 {0}:{1} 的儲存行為時才可移動。即使 SHA-256 一致，伺服器仍可能遺失資料。確定驗證後刪除本機來源？",s.Host,s.Port):I18n.T("此協定或方向暫停自動刪除來源。改為複製並保留原檔？");
             if(up&&s!=null)prompt+="\n\n"+I18n.F("涉及 {0} 個檔案：",jobs.Count)+"\n"+string.Join("\n",jobs.Take(5).Select(j=>j.Local+" → "+j.Remote))+(jobs.Count>5?"\n…":"");
             if(MessageBox.Show(this,prompt,I18n.T("安全移動確認"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){cancellation=null;SetBusy(false);return false;}
-            if(!up||s==null){move=false;Log(I18n.T("已改為複製，來源保留。"),"warn");}else opt=opt with {Verify=true,ServerHash=opt.Verify&&opt.ServerHash};
+            if(!up||s==null){move=false;Log(I18n.T("已改為複製，來源保留。"),"warn");}else opt=opt with {Verify=true,ServerHash=opt.Verify&&opt.ServerHash,AutoHash=opt.Verify&&opt.ServerHash&&opt.AutoHash};
+        }
+        if(s?.Multi==true&&!opt.Verify){
+            opt=opt with {Verify=true,ServerHash=false,AutoHash=false};
+            Log(I18n.T("雙端點傳輸已自動啟用完整 SHA-256 驗證。"),"warn");
         }
         if(!jobs.Any(j=>j.FolderBatch))Log(I18n.F("{0} · {1}佇列：{2} 個檔案，{3} 條 worker / 每檔。", I18n.T(move?"移動（強制 SHA-256）":"複製"), I18n.T(up?"上傳":"下載"), jobs.Count, (s!=null?(up?opt.Up:opt.Down):1)));
         try
@@ -614,7 +695,7 @@ internal sealed partial class MainForm : GlassForm
                     }
                 }
                 var st=new TransferState(job.Directory?1:s!=null?(up?opt.Up:opt.Down):1,up);
-                st.AllowControls=s!=null&&!job.Directory&&job.Packed==null;st.AllowSkip=st.AllowControls&&s?.Multi==false&&!move&&!export&&!opt.Resume; transfer=st; previous=new long[st.Workers.Length]; lastStates=new string[st.Workers.Length]; lastTick=Stopwatch.GetTimestamp(); lastPhase="";
+                st.AllowControls=s!=null&&!job.Directory&&job.Packed==null;st.AllowSkip=st.AllowControls&&s?.Multi==false&&!move&&!export&&!opt.Resume; transfer=st; previous=new long[st.Workers.Length]; Array.Clear(previousPath); lastStates=new string[st.Workers.Length]; lastTick=Stopwatch.GetTimestamp(); lastPhase="";
                 Send("job",new { index=i+1,count=jobs.Count,name=Path.GetFileName(job.Local),up });
                 Log($"[{i+1}/{jobs.Count}] {(up?"↑":"↓")} {job.Local} ↔ {job.Remote}");
                 try
@@ -624,12 +705,12 @@ internal sealed partial class MainForm : GlassForm
                     await Task.Run(async ()=>{
                         if(job.Packed is {} packedPlan){if(up)await PackedTransfer.Upload(s!,packedPlan,(long)opt.Chunk*1048576,opt.Adaptive,st,deadline.Token);else await PackedTransfer.Download(s!,packedPlan,(long)opt.Chunk*1048576,opt.Adaptive,st,deadline.Token);return;}
                         if(job.FolderBatch){
-                            if(s!=null)FolderTransfer.CheckAndCreate(s,new(job.Local,job.Remote,job.Directory),up,deadline.Token);else FolderTransfer.CheckAndCreate(other!,new(job.Local,job.Remote,job.Directory),up,deadline.Token);
+                            if(s!=null)FolderTransfer.CheckAndCreate(s,new(job.Local,job.Remote,job.Directory,Overwrite:job.Overwrite),up,deadline.Token);else FolderTransfer.CheckAndCreate(other!,new(job.Local,job.Remote,job.Directory,Overwrite:job.Overwrite),up,deadline.Token);
                             if(job.Directory){st.SetPhase(TransferPhase.Completed);return;}
                         }
                         using FileStream? sourceLock=move?SafeMove.OpenSource(job.Local):null;
-                        if(s!=null) await TransferEngine.RunAsync(s,job.Local,job.Remote,up,(long)opt.Chunk*1048576,opt.Verify,st,deadline.Token,sourceLock,opt.Adaptive,opt.ServerHash,opt.Down,resumeDownload:opt.Resume&&!up&&!export&&!job.FolderBatch);
-                        else other!.Transfer(job.Local,job.Remote,up,opt.Verify,st,deadline.Token,opt.ServerHash);
+                        if(s!=null) await TransferEngine.RunAsync(s,job.Local,job.Remote,up,(long)opt.Chunk*1048576,opt.Verify,st,deadline.Token,sourceLock,opt.Adaptive,opt.ServerHash,opt.Down,resumeDownload:opt.Resume&&!up&&!export&&!job.FolderBatch,autoHash:opt.AutoHash,chooseVerification:(error,retry)=>ChooseVerification(error,retry,deadline.Token),overwrite:job.Overwrite);
+                        else other!.Transfer(job.Local,job.Remote,up,opt.Verify,st,deadline.Token,opt.ServerHash,opt.AutoHash,(error,retry)=>ChooseVerification(error,retry,deadline.Token),overwrite:job.Overwrite);
                         if(move){
                             st.SetPhase(TransferPhase.CheckingSource);
                             SafeMove.DeleteSource(sourceLock!,deadline.Token);
@@ -658,6 +739,24 @@ internal sealed partial class MainForm : GlassForm
         }
         return success;
     }
+    readonly object verificationPromptGate=new();
+    VerificationDecision ChooseVerification(ServerDigestUnavailable error,bool retry,CancellationToken ct)
+    {
+        // Multiple small-file workers may fail together. Serialize native prompts
+        // on the UI thread; never let an obsolete or cancelled job make a choice.
+        lock(verificationPromptGate){
+            ct.ThrowIfCancellationRequested();
+            return (VerificationDecision)Invoke(new Func<VerificationDecision>(()=>{
+                if(ct.IsCancellationRequested||exitRequested||closing)return VerificationDecision.Stop;
+                var owner=windows.TryGetValue("transfer",out var w)&&w.Form.Visible?w.Form:this;
+                var prompt=error.Message+"\n\n"+I18n.T(retry?
+                    "是：完整回讀（增加下載流量）；否：重試伺服器摘要；取消：停止任務。":
+                    "是否改用完整回讀？這將額外下載整個檔案。");
+                var answer=MessageBox.Show(owner,prompt,I18n.T("SHA-256 驗證策略"),retry?MessageBoxButtons.YesNoCancel:MessageBoxButtons.YesNo,MessageBoxIcon.Warning,retry?MessageBoxDefaultButton.Button3:MessageBoxDefaultButton.Button2);
+                return answer==DialogResult.Yes?VerificationDecision.Readback:retry&&answer==DialogResult.No?VerificationDecision.RetryServer:VerificationDecision.Stop;
+            }));
+        }
+    }
     internal static int SmallBatchCount(IReadOnlyList<Job> jobs,int start,int limit,long maxBytes)
     {
         int count=0;
@@ -678,26 +777,27 @@ internal sealed partial class MainForm : GlassForm
         int concurrency=SmallBatchConcurrency(jobs.Count,up?opt.Up:opt.Down,server!=null);
         var states=Enumerable.Range(0,concurrency).Select(_=>new TransferState(1,up)).ToArray();
         var slots=server==null?Array.Empty<SftpTransferSlot>():Enumerable.Range(0,concurrency).Select(_=>new SftpTransferSlot(server)).ToArray();
+        var routing=server==null?null:new EndpointRouting(server.Multi);
         batchStates=states;batchNames=new string[concurrency];batchCompleted=0;batchTotal=jobs.Sum(x=>x.Size);
-        previous=new long[concurrency];lastStates=new string[concurrency];lastTick=Stopwatch.GetTimestamp();lastPhase="";
+        previous=new long[concurrency];Array.Clear(previousPath);lastStates=new string[concurrency];lastTick=Stopwatch.GetTimestamp();lastPhase="";
         Send("job",new {index=start+1,count=total,name=I18n.F("並行處理 {0} 個小檔案",jobs.Count),up});
         try{
             await SmallFileScheduler.RunAsync(jobs.Count,concurrency,outer.Token,async (worker,index,token)=>{
                 var job=jobs[index];var state=states[worker];var slot=server==null?null:slots[worker];
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
                 deadline.CancelAfter(TransferBudget.JobDeadline);
-                Interlocked.Exchange(ref state.Completed,0);Interlocked.Exchange(ref state.Total,0);
+                Interlocked.Exchange(ref state.Completed,0);Interlocked.Exchange(ref state.Total,0);state.SetPhase(TransferPhase.Preparing);
                 Volatile.Write(ref batchNames[worker],job.Local);
                 try{
                     if(server!=null){
-                        if(job.FolderBatch)FolderTransfer.CheckAndCreate(slot!.Control(),new(job.Local,job.Remote,false),up,deadline.Token);
+                        if(job.FolderBatch)FolderTransfer.CheckAndCreate(slot!.Control(),new(job.Local,job.Remote,false,Overwrite:job.Overwrite),up,deadline.Token);
                         await TransferEngine.RunAsync(server,job.Local,job.Remote,up,(long)opt.Chunk*1048576,opt.Verify,state,deadline.Token,
                             adaptive:false,serverHash:opt.ServerHash,verifyWorkers:1,resumeDownload:opt.Resume&&!up&&!job.FolderBatch,
-                            workerOffset:worker,slot:slot).ConfigureAwait(false);
+                            slot:slot,autoHash:opt.AutoHash,chooseVerification:(error,retry)=>ChooseVerification(error,retry,deadline.Token),routing:routing,overwrite:job.Overwrite).ConfigureAwait(false);
                     }else{
                         if(remote is not DavRemote)throw new InvalidOperationException();
-                        if(job.FolderBatch)FolderTransfer.CheckAndCreate(remote,new(job.Local,job.Remote,false),up,deadline.Token);
-                        await Task.Run(()=>remote.Transfer(job.Local,job.Remote,up,opt.Verify,state,deadline.Token,opt.ServerHash),deadline.Token).ConfigureAwait(false);
+                        if(job.FolderBatch)FolderTransfer.CheckAndCreate(remote,new(job.Local,job.Remote,false,Overwrite:job.Overwrite),up,deadline.Token);
+                        await Task.Run(()=>remote.Transfer(job.Local,job.Remote,up,opt.Verify,state,deadline.Token,opt.ServerHash,opt.AutoHash,(error,retry)=>ChooseVerification(error,retry,deadline.Token),overwrite:job.Overwrite),deadline.Token).ConfigureAwait(false);
                     }
                     // Expected sizes are used only for the overall progress display.
                     lock(batchProgressGate){batchCompleted+=job.Size;Interlocked.Exchange(ref state.Completed,0);}
@@ -717,6 +817,18 @@ internal sealed partial class MainForm : GlassForm
         while(state.TryReadEvent(out var item))
             if(item != null && item.Kind != TransferEventKind.PhaseChanged) Log(item.Message,"warn");
     }
+    object[] PathStats(TransferState[] states,double elapsed)
+    {
+        if(!states.Any(s=>s.MultiPath))return [];
+        var result=new object[2];
+        for(int i=0;i<2;i++){
+            long bytes=states.Sum(s=>Interlocked.Read(ref s.PathBytes[i]));
+            int active=states.Sum(s=>s.Workers.Count(w=>w.ActivePath==i+1));
+            double speed=Math.Max(0,bytes-previousPath[i])/elapsed/1048576;previousPath[i]=bytes;
+            result[i]=new {id=i+1,active,speed};
+        }
+        return result;
+    }
     void TickBatchStats(TransferState[] states)
     {
         long now=Stopwatch.GetTimestamp();double elapsed=Math.Max(.001,(now-lastTick)/(double)Stopwatch.Frequency);lastTick=now;
@@ -728,12 +840,12 @@ internal sealed partial class MainForm : GlassForm
             double rate=(current-previous[i])/elapsed/1048576;previous[i]=current;speed+=rate;bytes+=current;
             flight+=Interlocked.Read(ref w.InFlight);
             verify+=Interlocked.Read(ref s.VerificationBytes);retries+=Interlocked.Read(ref s.RetryAttempts);retryBytes+=Interlocked.Read(ref s.RetryPayloadBytes);
-            workers.Add(new{id=i+1,speed=rate,bytes=current,status=w.Status+" · "+SecurityHardening.Visible(Path.GetFileName(Volatile.Read(ref batchNames[i])??""))});
+            workers.Add(new{id=i+1,speed=rate,bytes=current,path=w.ActivePath,status=w.Status+" · "+SecurityHardening.Visible(Path.GetFileName(Volatile.Read(ref batchNames[i])??""))});
             DrainTransferEvents(s);
         }
         double percent=total==0?0:Math.Clamp((done+(double)flight)/total*100,0,100);
         long upload=states[0].Upload?bytes:0,download=states[0].Upload?0:bytes;
-        Send("stats",new{workers,speed,percent,total,done,phase=I18n.T("並行傳輸小檔案"),traffic=new{upload,download,verification=verify,retries,retryBytes,sessionUp=sessionUp+upload,sessionDown=sessionDown+download,sessionVerify=sessionVerify+verify}});
+        Send("stats",new{workers,paths=PathStats(states,elapsed),speed,percent,total,done,phase=I18n.T("並行傳輸小檔案"),verificationProgress=states.Any(s=>s.Verifying)?new { kind="batch",done=(long)states.Count(s=>s.Verifying),total=(long)states.Length }:null,traffic=new{upload,download,verification=verify,retries,retryBytes,sessionUp=sessionUp+upload,sessionDown=sessionDown+download,sessionVerify=sessionVerify+verify}});
     }
     long sessionUp, sessionDown, sessionVerify;
     void FinishTraffic(TransferState s)
@@ -751,13 +863,13 @@ internal sealed partial class MainForm : GlassForm
         for(int i=0;i<s.Workers.Length;i++)
         {
             var w=s.Workers[i]; long bytes=Interlocked.Read(ref w.WireBytes); double rate=(bytes-previous[i])/elapsed/1048576; previous[i]=bytes; speed+=rate; flight+=Interlocked.Read(ref w.InFlight);
-            string status=w.Status; workers.Add(new { id=w.Id,speed=rate,bytes,status });
+            string status=w.Status; workers.Add(new { id=w.Id,speed=rate,bytes,status,path=w.ActivePath });
             if(lastStates[i]!=status && !status.StartsWith("Chunk ") && status!="Waiting") Log($"{(settings!=null?"TCP":"Worker")} #{w.Id:00} · {I18n.Status(status)}"); lastStates[i]=status;
         }
         DrainTransferEvents(s);
         if(lastPhase!=snapshot.Phase.Label) { lastPhase=snapshot.Phase.Label; Log(I18n.Status(snapshot.Phase.Label)); }
         double percent=total==0 ? (snapshot.Phase.Phase is TransferPhase.Completed or TransferPhase.SourceDeleted ? 100 : 0) : Math.Clamp((done+(double)flight)/total*100,0,100);
         var traffic=TrafficSnapshot.From(s);
-        Send("stats",new { controlId=s.ControlId,canReset=cancellation is {IsCancellationRequested:false}&&s.CanReset,canSkip=cancellation is {IsCancellationRequested:false}&&s.CanSkip, workers,speed,percent,total,done,phase=snapshot.Phase.Label, traffic=new { upload=traffic.Upload,download=traffic.Download,verification=traffic.Verification,retries=traffic.Retries,retryBytes=snapshot.RetryPayloadBytes,sessionUp=sessionUp+traffic.Upload,sessionDown=sessionDown+traffic.Download,sessionVerify=sessionVerify+traffic.Verification } });
+        Send("stats",new { controlId=s.ControlId,canReset=cancellation is {IsCancellationRequested:false}&&s.CanReset,canSkip=cancellation is {IsCancellationRequested:false}&&s.CanSkip, workers,paths=PathStats([s],elapsed),speed,percent,total,done,phase=snapshot.Phase.Label, verificationProgress=s.Verifying?new {kind=snapshot.Phase.Phase==TransferPhase.ServerVerification?"server":snapshot.Phase.Phase==TransferPhase.LocalVerification?"local":"readback",done=Interlocked.Read(ref s.VerificationDone),total=Interlocked.Read(ref s.VerificationTotal)}:null, traffic=new { upload=traffic.Upload,download=traffic.Download,verification=traffic.Verification,retries=traffic.Retries,retryBytes=snapshot.RetryPayloadBytes,sessionUp=sessionUp+traffic.Upload,sessionDown=sessionDown+traffic.Download,sessionVerify=sessionVerify+traffic.Verification } });
     }
 }
