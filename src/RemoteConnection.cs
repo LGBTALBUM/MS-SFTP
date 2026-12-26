@@ -66,7 +66,7 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
     }
     protected virtual void CheckServerDigest(CancellationToken ct)=>throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
     protected virtual byte[] ServerDigest(string path,long size,CancellationToken ct)=>throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
-    public void Transfer(string local,string remote,bool up,bool verify,TransferState state,CancellationToken ct,bool serverHash=false,bool autoHash=false,Func<ServerDigestUnavailable,bool,VerificationDecision>? chooseVerification=null,bool overwrite=false)
+    public virtual void Transfer(string local,string remote,bool up,bool verify,TransferState state,CancellationToken ct,bool serverHash=false,bool autoHash=false,Func<ServerDigestUnavailable,bool,VerificationDecision>? chooseVerification=null,bool overwrite=false)
     {
         var w=state.Workers[0];string suffix=".ms-sftp-"+Guid.NewGuid().ToString("N")+".part",temp=(up?remote:local)+suffix;
         string? checkFile=null;bool created=false, committed=false;var commit=new CommitBoundary();FileStream? pinned=null;
