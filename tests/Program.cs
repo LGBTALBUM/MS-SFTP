@@ -29,7 +29,6 @@ internal static class Program
             File.WriteAllText(Path.Combine(root,"transfer-limits.json"),"""{"MinimumFreeBytes":0,"MaximumFileBytes":4096,"MaximumDirectoryEntries":4,"MaximumDragCacheBytes":8192}""");
             TransferBudget.Load(root);
             Test("bridge permission matrix",Bridge);
-            Test("MTSG portable names, listing and certificate pin",MtsgPolicy);
             Test("cancellation operation identity",CancellationIdentity);
             Test("window snap layout and minimum sizes",WindowSnapping);
             Test("tray close and cooperative exit policy",TrayPolicy);
@@ -79,30 +78,6 @@ internal static class Program
             Test("WebDAV diagnostics and upload pacing",DavDiagnostics);
         } finally { try { Directory.Delete(root,true); } catch(Exception e){failed++;Console.WriteLine("FAIL scratch cleanup: "+e.Message);} }
         Console.WriteLine($"{passed} passed, {failed} failed");return failed==0?0:1;
-    }
-    static void MtsgPolicy()
-    {
-        Check(MtsgRemote.ValidName("Album 01.wav"),"portable MTSG file");
-        Check(MtsgRemote.FileRoute("/Album 01.wav")=="/v1/files/Album%2001.wav","escaped API path");
-        foreach(var bad in new[]{"../x","/x","x/y","CON.txt","COM0.bin","LPT9","x.","x ","a%2fb","日本語"})
-            Check(!MtsgRemote.ValidName(bad),"unsafe MTSG name");
-        Reject<IOException>(()=>MtsgRemote.FileRoute("/folder/test"));
-        Reject<ArgumentException>(()=>MtsgRemote.Hex32("short"));
-        var rows=MtsgRemote.ParseListing(Encoding.UTF8.GetBytes("""[{"name":"test.bin","size":1,"modified":"2026-12-26T00:00:00Z"}]"""));
-        Check(rows.Count==1&&rows[0].Path=="/test.bin"&&rows[0].Size==1&&!rows[0].Directory,"flat metadata");
-        Reject<IOException>(()=>MtsgRemote.ParseListing(Encoding.UTF8.GetBytes("""[{"name":"x","size":0,"modified":""},{"name":"X","size":0,"modified":""}]""")));
-        Reject<IOException>(()=>MtsgRemote.ParseListing(Encoding.UTF8.GetBytes("""[{"name":"x","size":-1,"modified":""}]""")));
-        Reject<IOException>(()=>MtsgRemote.ParseListing(new byte[(2<<20)+1]));
-        using var key=System.Security.Cryptography.ECDsa.Create();
-        var req=new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=MTSG fixture",key,System.Security.Cryptography.HashAlgorithmName.SHA256);
-        var now=DateTimeOffset.UtcNow;
-        using var cert=req.CreateSelfSigned(now.AddMinutes(-5),now.AddMinutes(5));
-        var pin=System.Security.Cryptography.SHA256.HashData(cert.RawData);
-        Check(MtsgRemote.PinMatches(cert,pin,now.UtcDateTime),"exact MTSG DER pin");
-        Check(!MtsgRemote.PinMatches(cert,new byte[32],now.UtcDateTime),"wrong pin");
-        Check(!MtsgRemote.PinMatches(cert,pin,now.AddDays(1).UtcDateTime),"expired pin");
-        Check(!MtsgRemote.PinMatches(null,pin,now.UtcDateTime),"missing certificate");
-        Reject<ArgumentException>(()=>new MtsgRemote(new LoginProfile("mtsg","example.invalid",443,"bad","bad","")));
     }
     static void SecurityBoundaries()
     {
@@ -678,7 +653,7 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.3.0 已啟動").Contains("1.8.3.0"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.2.1 已啟動").Contains("1.8.2.1"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()

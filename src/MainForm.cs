@@ -58,7 +58,7 @@ internal sealed partial class MainForm : GlassForm
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
         windowSnap.Attach(this);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.3.0";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.2.1";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -266,7 +266,7 @@ internal sealed partial class MainForm : GlassForm
     LoginProfile WithCurrentRoute(LoginProfile profile)
     {
         string protocol=profile.Protocol;
-        var proxy=(protocol is "smb" or "mtsg")||advanced.ProxyKind=="direct"?null:ProxySettings.Create(protocol,advanced.ProxyKind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
+        var proxy=protocol=="smb"||advanced.ProxyKind=="direct"?null:ProxySettings.Create(protocol,advanced.ProxyKind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
         return profile with {Proxy=proxy,SecondaryHost=protocol=="sftp"?advanced.SecondaryHost:"",
             SecondaryPort=protocol=="sftp"?advanced.SecondaryPort:22};
     }
@@ -324,7 +324,7 @@ internal sealed partial class MainForm : GlassForm
                     throw new ArgumentException(I18n.T("輔助 SFTP 主機不合法。"));
                 next=next with {SecondaryHost=secondary,SecondaryPort=ReadSecondaryPort(e,secondary)};
             }
-            if(draftProtocol is not ("smb" or "mtsg")){
+            if(draftProtocol!="smb"){
                 string kind=Str(e,"proxyKind"),host=Str(e,"proxyHost").Trim(),user=Str(e,"proxyUser");
                 int port=kind=="direct"?1080:Int(e,"proxyPort",1,65535);
                 string password=Str(e,"proxyPassword");
@@ -380,7 +380,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.3.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.2.1 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
@@ -418,7 +418,7 @@ internal sealed partial class MainForm : GlassForm
             }
             if(action=="draftProtocol" && id=="connection" && !busy && !Connected){
                 string p=Str(e,"protocol");
-                if(p is "sftp" or "smb" or "ftp" or "ftps" or "http" or "https" or "mtsg"){draftProtocol=p;State();}
+                if(p is "sftp" or "smb" or "ftp" or "ftps" or "http" or "https"){draftProtocol=p;State();}
                 return;
             }
             if(action=="selectProfile"&&id=="connection"&&!busy&&!Connected){SelectLogin(e);return;}
@@ -532,7 +532,7 @@ internal sealed partial class MainForm : GlassForm
         if(secondary.Length>0 && string.Equals(host,secondary,StringComparison.OrdinalIgnoreCase)&&port==secondaryPort)
             throw new ArgumentException(I18n.T("Duplicate SFTP endpoint"));
         bool remember=e.GetProperty("remember").GetBoolean();
-        string kind=(protocol is "smb" or "mtsg")?"direct":advanced.ProxyKind;
+        string kind=protocol=="smb"?"direct":advanced.ProxyKind;
         var proxy=kind=="direct"?null:ProxySettings.Create(protocol,kind,advanced.ProxyHost,advanced.ProxyPort,advanced.ProxyUser,advanced.ProxyPassword);
         bool useServer=e.TryGetProperty("useSavedPassword",out var use)&&use.ValueKind==JsonValueKind.True&&password.Length==0;
         if(useServer){
@@ -637,7 +637,6 @@ internal sealed partial class MainForm : GlassForm
     async Task TransferFolders(List<Entry> entries,bool up,bool move,string? sourceBase=null,string? localBaseOverride=null)
     {
         var s=settings;var other=alternate;if(s==null&&other==null)return;
-        if(other is MtsgRemote)throw new IOException("MTSG v1 supports individual files only.");
         if(move){SetBusy(true);try{if(MessageBox.Show(this,I18n.T("資料夾只支援複製，保留所有來源。繼續？"),I18n.T("安全移動確認"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;}finally{SetBusy(false);}}
         string lb=localBaseOverride??sourceBase??localDir,rb=remoteDir;
         if(up&&entries.Any(e=>IsExportCachePath(e.Path)))throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));

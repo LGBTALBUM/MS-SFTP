@@ -528,7 +528,7 @@
     "UAC 已取消；保留原有清理紀錄。": "UAC 已取消；保留原有清理紀錄。",
     "目前有另一個 MS-SFTP 程序正在使用臨時網路介面。": "目前有另一個 MS-SFTP 程序正在使用臨時網路介面。",
     "偵測到上一輪留下的臨時介面，請先清理後再建立。": "偵測到上一輪留下的臨時介面，請先清理後再建立。",
-    "MS SFTP v1.8.3.0 已啟動": "MS SFTP v1.8.3.0 已啟動",
+    "MS SFTP v1.8.2.1 已啟動": "MS SFTP v1.8.2.1 已啟動",
     "此電腦沒有 External Hyper-V vSwitch；一般傳輸仍可使用。掃描來源位址後可重新檢查。": "此電腦沒有 External Hyper-V vSwitch；一般傳輸仍可使用。掃描來源位址後可重新檢查。",
     "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。": "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。"
   },
@@ -1061,7 +1061,7 @@
     "UAC 已取消；保留原有清理紀錄。": "Elevation was cancelled; the saved lease was retained.",
     "目前有另一個 MS-SFTP 程序正在使用臨時網路介面。": "Another MS-SFTP process currently owns a temporary network adapter.",
     "偵測到上一輪留下的臨時介面，請先清理後再建立。": "A temporary adapter from an earlier run needs cleanup first.",
-    "MS SFTP v1.8.3.0 已啟動": "MS SFTP v1.8.3.0 started",
+    "MS SFTP v1.8.2.1 已啟動": "MS SFTP v1.8.2.1 started",
     "此電腦沒有 External Hyper-V vSwitch；一般傳輸仍可使用。掃描來源位址後可重新檢查。": "No External Hyper-V vSwitch on this computer. Normal transfers still work. Scan source addresses to check again.",
     "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。": "The temporary adapter is owned by this MS-SFTP process; it will be removed when the process exits."
   },
@@ -1594,7 +1594,7 @@
     "UAC 已取消；保留原有清理紀錄。": "UAC がキャンセルされました。保存済みの記録は保持しています。",
     "目前有另一個 MS-SFTP 程序正在使用臨時網路介面。": "別の MS-SFTP プロセスが一時ネットワーク アダプターを使用中です。",
     "偵測到上一輪留下的臨時介面，請先清理後再建立。": "前回の一時アダプターが残っています。先に整理してください。",
-    "MS SFTP v1.8.3.0 已啟動": "MS SFTP v1.8.3.0 を起動しました",
+    "MS SFTP v1.8.2.1 已啟動": "MS SFTP v1.8.2.1 を起動しました",
     "此電腦沒有 External Hyper-V vSwitch；一般傳輸仍可使用。掃描來源位址後可重新檢查。": "この PC に External Hyper-V vSwitch がありません。通常の転送は利用できます。送信元アドレスをスキャンして再確認してください。",
     "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。": "一時アダプターは現在の MS-SFTP プロセスが管理しています。プロセス終了時に削除します。"
   },
@@ -2127,7 +2127,7 @@
     "UAC 已取消；保留原有清理紀錄。": "S’ha cancel·lat l’elevació; s’ha conservat el registre de neteja.",
     "目前有另一個 MS-SFTP 程序正在使用臨時網路介面。": "Un altre procés de MS-SFTP utilitza un adaptador temporal.",
     "偵測到上一輪留下的臨時介面，請先清理後再建立。": "Cal netejar primer un adaptador temporal d’una execució anterior.",
-    "MS SFTP v1.8.3.0 已啟動": "MS SFTP v1.8.3.0 iniciat",
+    "MS SFTP v1.8.2.1 已啟動": "MS SFTP v1.8.2.1 iniciat",
     "此電腦沒有 External Hyper-V vSwitch；一般傳輸仍可使用。掃描來源位址後可重新檢查。": "Aquest ordinador no té cap External Hyper-V vSwitch. Les transferències normals funcionen. Torneu a escanejar les adreces d’origen per comprovar-ho.",
     "臨時介面仍由目前的 MS-SFTP 程序管理；關閉程式時會嘗試移除。": "Aquest procés de MS-SFTP gestiona l’adaptador temporal; s’intentarà eliminar quan el procés finalitzi."
   }
