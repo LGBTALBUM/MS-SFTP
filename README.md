@@ -6,7 +6,7 @@
 
 MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸，以及 FTP／FTPS 和 WebDAV（SMB 暫停支援）。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
 
-目前原始碼版本為 **1.8.2.1**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
+目前原始碼版本為 **1.8.3.0**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
 
 - 視窗吸附：將標題列拖到另一個 MS-SFTP 視窗或已吸附組合外側邊緣，放開滑鼠後自動排列；按住 Alt 放開可略過吸附。拖離組合時恢復吸附前的尺寸；3 窗組合可由第四窗補成 2 × 2 格子。
 
@@ -26,6 +26,7 @@ MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳
 
 - SFTP 單檔多 TCP、區塊重試、自適應連線及小檔案共享佇列。
 - HTTP(S) Direct Download：獨立 WebView2 URL 視窗，不需登入，支援強 ETag 驗證的 Range 多流及續傳；見 [HTTP Direct Download](docs/HTTP-DIRECT-1.6.md)。
+- MTSG v0.1.2（HTTP/3 / QUIC）實驗性直連、資料權杖與憑證指紋驗證；見 [MTSG](docs/MTSG-1.8.3.md)。
 - SMB、FTP／FTPS、WebDAV HTTP／HTTPS。WebDAV 支援小檔案並行；SMB 自 1.8.2.1 暫停支援。
 - 遠端工具列可開啟 Windows 多檔上傳選擇器，或為選取的檔案開啟「另存新檔」。選取資料夾時可指定下載目的目錄。
 - 清單排序、欄寬調整、本機與 SFTP 檔案管理、目錄遞迴複製，以及 Explorer 拖放。

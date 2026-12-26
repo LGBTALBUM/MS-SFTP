@@ -353,3 +353,9 @@ renderNetworkDiagnostics({error:'cancelled'});assert.equal($('networkResults').h
 assert.match(html,/<details[^>]*id="networkPanel"/);assert.ok(!html.includes('id="networkAdapterStart"'));assert.ok(!src.includes("send('networkAdapterStart'") );
 assert.ok(!html.includes('id="networkAdapterCleanup"'));assert.ok(!src.includes("send('networkAdapterCleanup'") );
 console.log('PASS read-only network diagnostics controls and literal rendering');
+
+assert.match(html,/<option value="mtsg">MTSG \(QUIC \/ HTTP\/3\)<\/option>/);
+assert.match(html,/<span id="userLabel">Username<\/span>/);
+assert.ok(src.includes("TLS SHA-256 Fingerprint")&&src.includes("Data Token"));
+assert.ok(src.includes("state.protocol!=='mtsg'"));
+console.log("PASS MTSG QUIC protocol selector and credential fields");

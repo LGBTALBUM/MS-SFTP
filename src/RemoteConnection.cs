@@ -17,7 +17,7 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
 {
     protected LoginProfile Profile {get;}=profile;
     public string Protocol=>Profile.Protocol;
-    public static RemoteConnection Create(LoginProfile p){if(p.Protocol=="smb"&&p.Proxy!=null)throw new ArgumentException(I18n.T("此協定不支援所選 Proxy。"));return p.Protocol switch {"ftp" or "ftps"=>new FtpRemote(p),"smb"=>throw new NotSupportedException("SMB is temporarily disabled for security; use SFTP or WebDAV."),"http" or "https"=>new DavRemote(p),_=>throw new ArgumentException(I18n.T("不支援的協定"))};}
+    public static RemoteConnection Create(LoginProfile p){if(p.Protocol=="smb"&&p.Proxy!=null)throw new ArgumentException(I18n.T("此協定不支援所選 Proxy。"));return p.Protocol switch {"ftp" or "ftps"=>new FtpRemote(p),"smb"=>throw new NotSupportedException("SMB is temporarily disabled for security; use SFTP or WebDAV."),"http" or "https"=>new DavRemote(p),"mtsg"=>new MtsgRemote(p),_=>throw new ArgumentException(I18n.T("不支援的協定"))};}
     protected static string Normalize(string path)
     {
         var parts=new List<string>();
@@ -66,7 +66,7 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
     }
     protected virtual void CheckServerDigest(CancellationToken ct)=>throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
     protected virtual byte[] ServerDigest(string path,long size,CancellationToken ct)=>throw new ServerDigestUnavailable(I18n.T("此協定或伺服器不支援 SHA-256 摘要。"));
-    public void Transfer(string local,string remote,bool up,bool verify,TransferState state,CancellationToken ct,bool serverHash=false,bool autoHash=false,Func<ServerDigestUnavailable,bool,VerificationDecision>? chooseVerification=null,bool overwrite=false)
+    public virtual void Transfer(string local,string remote,bool up,bool verify,TransferState state,CancellationToken ct,bool serverHash=false,bool autoHash=false,Func<ServerDigestUnavailable,bool,VerificationDecision>? chooseVerification=null,bool overwrite=false)
     {
         var w=state.Workers[0];string suffix=".ms-sftp-"+Guid.NewGuid().ToString("N")+".part",temp=(up?remote:local)+suffix;
         string? checkFile=null;bool created=false, committed=false;var commit=new CommitBoundary();FileStream? pinned=null;
