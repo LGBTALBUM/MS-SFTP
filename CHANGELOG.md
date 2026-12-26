@@ -1,3 +1,9 @@
+## 1.8.3.0 — MTSG QUIC preview
+
+- Add MTSG v1 GUI direct HTTP/3 connection with explicit TLS certificate pin and data-only token.
+- Support flat file listing, single-file upload/download and bounded preview; require server-confirmed upload SHA-256. No overwrite, folders, TCP downgrade, proxy, or system network changes.
+- Keep existing Windows installation baseline; QUIC requires a compatible newer runtime.
+
 ## 1.8.2.1 — Security hotfix
 - Remove the legacy elevated network adapter broker and all GUI cleanup entry points; diagnostics remain experimental and read-only.
 - Temporarily disable SMB and reject UNC/network drive paths in local file checks. Refuse elevated GUI startup.
