@@ -16,7 +16,7 @@ if (-not $Architecture) {
     }
 }
 $target = switch ($Architecture) { 'x64' { 'amd64' }; 'x86' { '386' }; 'arm64' { 'arm64' } }
-$go = (Get-Command go -CommandType Application -ErrorAction Stop).Source
+$go = (Get-Command go -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $output = Join-Path (Resolve-Path -LiteralPath $OutputDir).Path 'MS-SFTP-MTSG-QUIC.exe'
 $module = Join-Path (Split-Path $PSScriptRoot -Parent) 'tools/mtsg-quic'
