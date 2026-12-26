@@ -45,11 +45,15 @@ internal sealed partial class MainForm
                 void Check(string p,bool d){ct.ThrowIfCancellationRequested();if(local){if(IsExportCachePath(p))throw new IOException(I18n.T("不安全的拖放來源。"));FolderTransfer.CheckLocal(p,d);}else FolderTransfer.CheckRemote(c!,p,d,ct);}
                 void Absent(string p){if(local?FolderTransfer.LocalExists(p):FolderTransfer.RemoteExists(c!,p,ct))throw new IOException(I18n.T("資料夾傳輸的目的項目已存在，不會合併或覆寫。"));}
                 void VerifyIdentity(Entry x,SafeMove.Identity actual){if(identities==null||!identities.TryGetValue(x.Path,out var expected)||expected!=actual)throw new IOException("Source identity changed; select again");}
-                void VerifyRemote(Entry x){
+                Renci.SshNet.Sftp.ISftpFile VerifyRemote(Entry x){
                     Check(x.Path,x.Directory);
-                    var a=c!.GetAttributes(x.Path);
-                    if(x.Modified is not {} time || a.LastWriteTimeUtc!=time.UtcDateTime || (!x.Directory&&a.Size!=x.Size))
+                    var sourceParent=x.Path[..Math.Max(1,x.Path.LastIndexOf('/'))];
+                    var entries=FolderTransfer.RemoteEntries(c!,sourceParent,ct).Where(e=>e.FullName==x.Path).ToArray();
+                    if(entries.Length!=1)throw new IOException("Remote source changed; select again");
+                    var a=entries[0];
+                    if(a.IsSymbolicLink||(x.Directory?!a.IsDirectory:!a.IsRegularFile)||x.Modified is not {} time||a.LastWriteTimeUtc!=time.UtcDateTime||(!x.Directory&&a.Length!=x.Size))
                         throw new IOException("Remote source metadata changed; select again");
+                    return a;
                 }
                 void MutateRemote(string source,string destination,Action operation)
                 {
@@ -75,18 +79,23 @@ internal sealed partial class MainForm
                         continue;
                     }
                     if(!local)VerifyRemote(x);
-                    if(op=="delete"){MutateRemote(x.Path,x.Path,()=>{if(x.Directory)c!.DeleteDirectory(x.Path);else c!.DeleteFile(x.Path);});continue;}
+                    if(op=="delete"){var entry=VerifyRemote(x);MutateRemote(x.Path,x.Path,()=>entry.Delete());continue;}
                     var destination=Join(op=="rename"?name:x.Name);Absent(destination);
-                    if(destructive){VerifyRemote(x);MutateRemote(x.Path,destination,()=>c!.RenameFile(x.Path,destination));continue;}
+                    if(destructive)throw new IOException("Remote rename and cut/paste are temporarily disabled pending safe SFTP path handling.");
                     string tmp=Join(".ms-sftp-copy-"+Guid.NewGuid().ToString("N"));bool created=false;
                     try{
                         if(local){
-                            using var pin=SafeMove.OpenManagement(x.Path,false,false);
+                            using var pin=SafeMove.OpenManagement(x.Path,false,false,readData:true);
                             VerifyIdentity(x,SafeMove.Identify(pin));
-                            using var input=File.OpenRead(x.Path);VerifyIdentity(x,SafeMove.Identify(input.SafeFileHandle));
-                            using(var output=new TransferBudget.Output(tmp,input.Length)){created=true;FileOperationSecurity.CopyExact(input,output,input.Length,ct);output.Complete();}
-                            SecurityHardening.PreserveZone(x.Path,tmp,ct);TransferBudget.CheckFloor(tmp);
-                            using var h=SafeMove.OpenManagement(tmp,false,true);ct.ThrowIfCancellationRequested();Absent(destination);SafeMove.RenameManagement(h,destination);created=false;
+                            using var input=new FileStream(pin,FileAccess.Read);
+                            using var output=new TransferBudget.Output(tmp,input.Length);
+                            FileOperationSecurity.CopyExact(input,output,input.Length,ct);output.Complete();
+                            using var data=output.DetachCompleted();
+                            try{
+                                using var zone=SecurityHardening.PreservePinnedZone(x.Path,pin,tmp,data.SafeFileHandle,ct);
+                                TransferBudget.CheckFloor(tmp);ct.ThrowIfCancellationRequested();Absent(destination);
+                                SafeMove.RenameManagement(data.SafeFileHandle,destination);
+                            }catch{try{SafeMove.DeleteManagement(data.SafeFileHandle);}catch{Log("Copy temporary file retained: "+tmp,"warn");}throw;}
                         }else{
                             TransferBudget.CheckStreamingSelection([x.Size]);
                             created=true; // CREATE_NEW may have been applied even when its response is lost

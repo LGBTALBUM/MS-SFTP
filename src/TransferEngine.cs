@@ -55,6 +55,7 @@ internal static partial class TransferEngine
         {
             long size;
             DateTime sourceTime;
+            SafeMove.Identity sourceIdentity=default;
             FolderTransfer.CheckLocal(upload?local:Path.GetDirectoryName(local)!,!upload);
             controls.ReadControl(c=>{
                 FolderTransfer.CheckRemote(c,upload?remote[..Math.Max(1,remote.LastIndexOf('/'))]:remote,upload,ct);
@@ -63,11 +64,12 @@ internal static partial class TransferEngine
             },state,ct);
             if (upload)
             {
-                localHandle = lockedSource ?? new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read);
+                localHandle = lockedSource ?? new FileStream(SafeMove.OpenManagement(local,false,false,readData:true),FileAccess.Read);
                 size = localHandle.Length;
                 TransferBudget.CheckMaximum(size,maximumBytes);
                 TransferBudget.CheckStreamingSelection([size]);
-                sourceTime = lockedSource==null?File.GetLastWriteTimeUtc(local):default;
+                sourceIdentity=SafeMove.Identify(localHandle.SafeFileHandle);
+                sourceTime=default;
                 if(verify&&serverHash){
                     // Check the server can hash this exact SFTP namespace before sending payload.
                     using(var empty=controls.Control().Open(temp,FileMode.CreateNew,FileAccess.Write)){created=true;}
@@ -302,7 +304,7 @@ internal static partial class TransferEngine
             state.SetPhase(TransferPhase.Validating);
             if (upload)
             {
-                if (localHandle.Length != size || (lockedSource==null && File.GetLastWriteTimeUtc(local) != sourceTime)) throw new IOException(I18n.T("來源檔案在傳輸時變動。"));
+                if (localHandle.Length != size || SafeMove.Identify(localHandle.SafeFileHandle)!=sourceIdentity) throw new IOException(I18n.T("來源檔案在傳輸時變動。"));
                 var staged=controls.ReadControl(c=>c.GetAttributes(temp),state,ct);
                 if (!staged.IsRegularFile || staged.Size != size) throw new IOException(I18n.T("遠端暫存檔大小不符。"));
             }

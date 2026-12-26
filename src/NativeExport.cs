@@ -51,10 +51,12 @@ internal sealed partial class MainForm
     void ClearPreparedAfterConfirmation()
     {
         if(busy||nativeExportInProgress||preparedFolder==null)return;
+        SetBusy(true);try{
         if(MessageBox.Show(this,I18n.T("請先確認目的檔案已完整複製，且接收程式已停止讀取。現在清除這批拖曳暫存？"),
             I18n.T("清除拖曳暫存"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         ReleasePrepared(confirmed:true);UpdateExportControls();RefreshCache(true);
         Log(I18n.T("已排程清除這批拖曳暫存。"),"ok");
+        }finally{SetBusy(false);}
     }
     void PreflightExport(Entry[] entries)
     {
@@ -220,6 +222,7 @@ internal sealed partial class MainForm
                 return;
             }
             string[] paths=side=="remote"?preparedFiles.ToArray():entries.Select(x=>x.Path).ToArray();
+            if(side=="local")foreach(string path in paths)FolderTransfer.CheckLocal(path,false);
             if(paths.Length==0||paths.Any(p=>!Path.IsPathFullyQualified(p)||!File.Exists(p)))throw new IOException(I18n.T("檔案已不存在或尚未準備完成。"));
             if(side=="remote")foreach(string path in paths)SecurityHardening.RequireInternetZone(path);
             var data=new DataObject();data.SetData(DataFormats.FileDrop,false,paths);

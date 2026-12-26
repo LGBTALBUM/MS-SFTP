@@ -17,7 +17,7 @@ internal abstract class RemoteConnection(LoginProfile profile):IDisposable
 {
     protected LoginProfile Profile {get;}=profile;
     public string Protocol=>Profile.Protocol;
-    public static RemoteConnection Create(LoginProfile p){if(p.Protocol=="smb"&&p.Proxy!=null)throw new ArgumentException(I18n.T("此協定不支援所選 Proxy。"));return p.Protocol switch {"ftp" or "ftps"=>new FtpRemote(p),"smb"=>new SmbRemote(p),"http" or "https"=>new DavRemote(p),_=>throw new ArgumentException(I18n.T("不支援的協定"))};}
+    public static RemoteConnection Create(LoginProfile p){if(p.Protocol=="smb"&&p.Proxy!=null)throw new ArgumentException(I18n.T("此協定不支援所選 Proxy。"));return p.Protocol switch {"ftp" or "ftps"=>new FtpRemote(p),"smb"=>throw new NotSupportedException("SMB is temporarily disabled for security; use SFTP or WebDAV."),"http" or "https"=>new DavRemote(p),_=>throw new ArgumentException(I18n.T("不支援的協定"))};}
     protected static string Normalize(string path)
     {
         var parts=new List<string>();
@@ -231,57 +231,6 @@ internal sealed class FtpRemote(LoginProfile p):RemoteConnection(p)
     }
     protected override void Move(string from,string to){using var c=Connect();if(!c.MoveFile(PathFor(from),PathFor(to),FtpRemoteExists.Skip))throw new IOException(I18n.T("FTP 重新命名失敗。"));}
     protected override void Delete(string path){using var c=Connect();if(c.FileExists(PathFor(path)))c.DeleteFile(PathFor(path));}
-}
-internal sealed class SmbRemote:RemoteConnection
-{
-    readonly string root;
-    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct NetResource{public int Scope,Type,DisplayType,Usage;public string? LocalName,RemoteName,Comment,Provider;}
-    [DllImport("mpr.dll",CharSet=CharSet.Unicode,EntryPoint="WNetAddConnection2W")] static extern int Add(ref NetResource resource,string? password,string? username,int flags);
-    [DllImport("mpr.dll",CharSet=CharSet.Unicode,EntryPoint="WNetGetUserW")] static extern int GetUser(string name,System.Text.StringBuilder user,ref int size);
-    [DllImport("mpr.dll",CharSet=CharSet.Unicode,EntryPoint="WNetCancelConnection2W")] static extern int Cancel(string name,int flags,bool force);
-    bool ownsConnection;
-    public SmbRemote(LoginProfile p):base(p)
-    {
-        if(p.Port!=445)throw new ArgumentException(I18n.T("Windows SMB 僅使用預設 445 埠。"));
-        string host=p.Host.Trim();
-        if(host.Length==0||host is "." or ".."||host.Any(c=>char.IsWhiteSpace(c)||char.IsControl(c)||"@?:/\\%".Contains(c))||
-            Uri.CheckHostName(host) is not (UriHostNameType.Dns or UriHostNameType.IPv4))
-            throw new ArgumentException(I18n.T("SMB Host 請輸入伺服器名稱或 IPv4（IPv6 可使用 ipv6-literal.net 名稱）。"));
-        string share=p.Root.Trim('/','\\');
-        if(!MainForm.SafeWindowsName(share)||SecurityHardening.Suspicious(share))
-            throw new ArgumentException(I18n.T("SMB 需填入單一共享名稱，例如 Backup。"));
-        root=$@"\\{host}\{share}";
-        if(p.User.Length>0){
-            int length=512;var existing=new System.Text.StringBuilder(length);
-            bool absent=GetUser(root,existing,ref length)==2250; // ERROR_NOT_CONNECTED
-            var r=new NetResource{Type=1,RemoteName=root};int code=Add(ref r,p.Password,p.User,4); // CONNECT_TEMPORARY
-            if(code!=0)throw new Win32Exception(code);
-            ownsConnection=absent;
-        }
-        // Windows redirector owns the session. Never forcibly disconnect mappings other apps might be using.
-        if(!Directory.Exists(root)){Dispose();throw new IOException(I18n.T("SMB 共享無法存取：")+root);}
-    }
-    public override void Dispose(){if(ownsConnection){ownsConnection=false;_ = Cancel(root,0,false);}}
-    string PathFor(string path){var parts=Normalize(path).Split('/',StringSplitOptions.RemoveEmptyEntries);if(parts.Any(x=>x.IndexOfAny(Path.GetInvalidFileNameChars())>=0||x.EndsWith('.')||x.EndsWith(' ')))throw new IOException(I18n.T("不合法的 SMB 路徑。"));return Path.Combine(root,Path.Combine(parts));}
-    public override (string Path,List<Entry> Entries) List(string path){path=Normalize(path);var dir=new DirectoryInfo(PathFor(path));var rows=dir.EnumerateFileSystemInfos().Select(x=>new Entry(x.Name,Join(path,x.Name),x is DirectoryInfo,x is FileInfo f?f.Length:0,x is FileInfo,x.LastWriteTimeUtc));return(path,Sort(path,rows));}
-    internal override void CheckFolderPath(string path,bool directory,CancellationToken ct){ct.ThrowIfCancellationRequested();_ = PathFor(path);string current=root;void Check(string p,bool dir){var a=File.GetAttributes(p);if((a&FileAttributes.ReparsePoint)!=0||((a&FileAttributes.Directory)!=0)!=dir)throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));}Check(current,true);var parts=Normalize(path).Split('/',StringSplitOptions.RemoveEmptyEntries);for(int i=0;i<parts.Length;i++){current=Path.Combine(current,parts[i]);Check(current,i<parts.Length-1||directory);}}
-    internal override List<Entry> FolderEntries(string path,CancellationToken ct){CheckFolderPath(path,true,ct);return TransferBudget.BoundedList(new DirectoryInfo(PathFor(path)).EnumerateFileSystemInfos().Select(x=>{ct.ThrowIfCancellationRequested();if((x.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));return new Entry(x.Name,Join(path,x.Name),x is DirectoryInfo,x is FileInfo f?f.Length:0,x is FileInfo); })).ToList();}
-    internal override void CreateFolder(string path,CancellationToken ct){ct.ThrowIfCancellationRequested();FolderTransfer.MakeLocalDirectory(PathFor(path));}
-    protected override bool Exists(string path)=>File.Exists(PathFor(path))||Directory.Exists(PathFor(path));
-    internal override byte[] Preview(string remote,long expected,int limit,CancellationToken ct)
-    {
-        QuickLook.CheckLength(expected,limit);CheckFolderPath(remote,false,ct);
-        using var source=new FileStream(PathFor(remote),FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.Asynchronous|FileOptions.SequentialScan);
-        TransferBudget.ValidateLength(expected,source.Length);
-        return QuickLook.Read(source,source.Length,limit,ct);
-    }
-    protected override void Upload(string local,string remote,Action<long> progress,CancellationToken ct){using var src=File.OpenRead(local);using var dst=new FileStream(PathFor(remote),FileMode.CreateNew,FileAccess.Write,FileShare.None);Copy(src,dst,progress,ct);}
-    protected override FileStream Download(string remote,string local,Action<long> progress,CancellationToken ct,long expected){CheckFolderPath(remote,false,ct);using var src=new FileStream(PathFor(remote),FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.Asynchronous|FileOptions.SequentialScan);using var dst=new TransferBudget.Output(local,expected);Copy(src,dst,progress,ct);dst.Complete();return dst.DetachCompleted();}
-    protected override void Move(string from,string to)=>File.Move(PathFor(from),PathFor(to),false);
-    internal override bool SupportsReplace=>true;
-    protected override void Replace(string from,string to)=>File.Move(PathFor(from),PathFor(to),true);
-    protected override void Delete(string path)=>File.Delete(PathFor(path));
-    protected override void CheckMoveSource(string path){base.CheckMoveSource(path);if((File.GetAttributes(PathFor(path))&FileAttributes.ReparsePoint)!=0)throw new IOException(I18n.T("SMB 來源為重解析點，不刪除。"));}
 }
 internal sealed class DavRemote:RemoteConnection
 {

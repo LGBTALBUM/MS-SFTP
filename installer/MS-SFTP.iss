@@ -28,6 +28,7 @@ AppPublisher=MS SFTP
 DefaultDirName={localappdata}\Programs\MS SFTP ({#ArchLabel})
 DefaultGroupName=MS SFTP ({#ArchLabel})
 PrivilegesRequired=lowest
+MinVersion=10.0.17763
 ArchitecturesAllowed={#Allowed}
 #if TargetArch == "win-x64" || TargetArch == "win-arm64"
 ArchitecturesInstallIn64BitMode={#Allowed}
@@ -55,7 +56,7 @@ Name: "{group}\MS SFTP"; Filename: "{app}\MS-SFTP.exe"
 Name: "{autodesktop}\MS SFTP ({#ArchLabel})"; Filename: "{app}\MS-SFTP.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\MS-SFTP.exe"; Description: "Launch MS SFTP"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MS-SFTP.exe"; Description: "Launch MS SFTP"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 const

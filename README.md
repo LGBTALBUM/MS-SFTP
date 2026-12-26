@@ -4,9 +4,9 @@
 
 **Multi-Stream File Transfer · Windows · .NET 10 · WebView2**
 
-MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸，以及 SMB、FTP／FTPS 和 WebDAV。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
+MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳輸，以及 FTP／FTPS 和 WebDAV（SMB 暫停支援）。介面使用獨立的連線、本機、遠端、傳輸狀態與紀錄視窗。
 
-目前原始碼版本為 **1.8.1.0**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
+目前原始碼版本為 **1.8.2.1**。歷史變更見 [CHANGELOG.md](CHANGELOG.md)，安裝程式見 [Releases](https://github.com/SIACONE-ART/MS-SFTP/releases)。
 
 - 視窗吸附：將標題列拖到另一個 MS-SFTP 視窗或已吸附組合外側邊緣，放開滑鼠後自動排列；按住 Alt 放開可略過吸附。拖離組合時恢復吸附前的尺寸；3 窗組合可由第四窗補成 2 × 2 格子。
 
@@ -26,7 +26,7 @@ MS SFTP 是 Windows 圖形化檔案傳輸工具，支援 SFTP 多連線分塊傳
 
 - SFTP 單檔多 TCP、區塊重試、自適應連線及小檔案共享佇列。
 - HTTP(S) Direct Download：獨立 WebView2 URL 視窗，不需登入，支援強 ETag 驗證的 Range 多流及續傳；見 [HTTP Direct Download](docs/HTTP-DIRECT-1.6.md)。
-- SMB、FTP／FTPS、WebDAV HTTP／HTTPS。WebDAV 支援小檔案並行；SMB 連線由 Windows 管理。
+- SMB、FTP／FTPS、WebDAV HTTP／HTTPS。WebDAV 支援小檔案並行；SMB 自 1.8.2.1 暫停支援。
 - 遠端工具列可開啟 Windows 多檔上傳選擇器，或為選取的檔案開啟「另存新檔」。選取資料夾時可指定下載目的目錄。
 - 清單排序、欄寬調整、本機與 SFTP 檔案管理、目錄遞迴複製，以及 Explorer 拖放。
 - 符合條件的 SFTP 小檔案目錄可經明確授權使用 SSH Exec 封裝傳輸。下載暫存與拖出保留安全標記。
@@ -64,7 +64,7 @@ Windows 版本與架構範圍見 [Windows 相容性](docs/WINDOWS-COMPATIBILITY.
 | 下載斷點續傳 | 適用於符合條件的 SFTP 本機下載，續傳完成強制整檔驗證。 |
 | SSH Exec 封裝 | 預設關閉。只在信任且支援該功能的服務端啟用。 |
 
-下載不覆寫既有目的檔。Windows 目的地需支援 Zone.Identifier；無法標記時停止提交。含不可見格式或方向控制字元的檔名會被拒絕。SMB 需能確認簽署或加密。FTP 與 HTTP WebDAV 會明文傳輸，優先使用加密協定。
+下載不覆寫既有目的檔。Windows 目的地需支援 Zone.Identifier；無法標記時停止提交。含不可見格式或方向控制字元的檔名會被拒絕。SMB 暫停支援；本機面板不接受 UNC 或網路磁碟。FTP 與 HTTP WebDAV 會明文傳輸，優先使用加密協定。
 
 登入資料儲存使用目前 Windows 使用者的 DPAPI。完整限制與安全測試見 [SECURITY-TESTS.md](SECURITY-TESTS.md)。本機資源限制可參考 [transfer-limits.example.json](transfer-limits.example.json)，設定檔位於 `%LOCALAPPDATA%\MS-SFTP\transfer-limits.json`。
 
@@ -160,10 +160,8 @@ CLI 亦可使用 `MS-SFTP-cli network`（純本機、JSON）或 `MS-SFTP-cli net
 
 此版仍沿用 1.7.1 的端點自動調度，真正的傳輸 Socket Binding 留待後續版本；TCP 探測成功不代表不同 WAN 或通過 SSH 身分驗證。
 
-### 臨時 Hyper-V 介面（1.8.1.0）
+### 實驗性網路功能（1.8.2.0）
 
-進階設定 → 網路路徑診斷 → 臨時 Hyper-V 介面。輸入**已存在的 External vSwitch 名稱**後，按建立並在 UAC 提示中放行。這會為 Windows 管理作業系統新增一張 Hyper-V vNIC；Metric 設為 4096，並停用該介面的 DNS 名稱註冊。程式不建立或重設 vSwitch，也不修改實體網卡。
+進階設定 → **網路路徑診斷**。此分支永久維持實驗性質，不進入正式傳輸預設。比較 Windows 自動選址與現有來源 IP 的短暫 TCP 連線結果及耗時；區分全域 IPv6、ULA 與 /64 比較群組。不同來源不等於不同 WAN，實際公網來源需由服務端確認。
 
-介面由獨立的提升權限 helper 監看 GUI 程序生命週期；程式正常退出時會移除自己建立且身分吻合的介面。若程式或系統異常中止，進階設定會提供殘留 lease 清理。關閉主視窗但仍留在工作列時，程序仍在執行，介面也會保留。
-
-這只是 vNIC 與位址取得實驗：它不保證 ISP／上級路由器會提供新的 IPv6 前綴或獨立公網位址，也不會自動增加出口。傳輸 socket 尚未綁定到這張介面；之後必須以實際來源 IP 與服務端觀察確認路徑。詳見 [臨時 Hyper-V 介面](docs/NETWORK-1.8.1.md)。
+不建立任何網卡、不改動 IP、路由、Metric、DNS 或 Proxy；不為瀏覽器或其他應用設定代理或攔截流量。1.8.1 的 Hyper-V 建卡入口已停用，1.8.2.1 移除自我提權及舊 lease 清理代理；如需清理，請自行從管理員終端核對舊介面。Wintun 是 L3 TUN，尚未啟用；若未來實驗，需要可路由的隧道對端及明確的 IPv6 位址／前綴分配。詳見 [實驗性網路功能](docs/NETWORK-1.8.2.md)。

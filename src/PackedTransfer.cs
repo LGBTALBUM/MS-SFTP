@@ -26,17 +26,21 @@ internal static class PackedTransfer
     }
     static string B64(string s)=>Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
     static string Quote(string s)=>"'"+s.Replace("'","'\"'\"'")+"'";
-    static string Exec(ServerSettings settings,string script,string[] args,CancellationToken ct)
+    static string Exec(ServerSettings settings,string script,string[] args,CancellationToken ct,bool probe=false)
     {
         ct.ThrowIfCancellationRequested();
         using var key=settings.OpenKey();
         using var client=new SshClient(settings.SshInfo(key));
-        client.ConnectionInfo.Timeout=TimeSpan.FromSeconds(20);
-        client.HostKeyReceived+=(_,e)=>e.CanTrust="SHA256:"+Convert.ToBase64String(SHA256.HashData(e.HostKey)).TrimEnd('=')==settings.Fingerprint;
-        client.Connect();
-        using var cmd=client.CreateCommand("python3 -I -c "+Quote("import base64;exec(base64.b64decode('"+B64(script)+"'))")+" "+string.Join(" ",args.Select(x=>Quote(B64(x)))));
-        cmd.CommandTimeout=TransferBudget.JobDeadline;
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        stop.CancelAfter(probe?TimeSpan.FromSeconds(25):TransferBudget.JobDeadline);
+        client.ConnectionInfo.Timeout=TimeSpan.FromSeconds(probe?10:20);
+        client.KeepAliveInterval=TimeSpan.FromSeconds(10);
+        string? observed=null;
+        client.HostKeyReceived+=(_,e)=>{observed="SHA256:"+Convert.ToBase64String(SHA256.HashData(e.HostKey)).TrimEnd('=');e.CanTrust=observed==settings.Fingerprint;};
+        try{client.ConnectAsync(stop.Token).GetAwaiter().GetResult();}
+        catch(Exception ex){if(observed!=null&&observed!=settings.Fingerprint)throw new HostKeyException(observed,settings.Fingerprint,ex);throw;}
+        using var cmd=client.CreateCommand("python3 -I -c "+Quote("import base64;exec(base64.b64decode('"+B64(script)+"'))")+" "+string.Join(" ",args.Select(x=>Quote(B64(x)))));
+        cmd.CommandTimeout=probe?TimeSpan.FromSeconds(15):TransferBudget.JobDeadline;
         async Task<string> Drain(Stream stream){try{using var m=new MemoryStream();byte[] b=new byte[256];while(true){int n=await stream.ReadAsync(b.AsMemory(),stop.Token);if(n==0)break;if(m.Length+n>4096)throw new IOException("Packed command output limit");m.Write(b,0,n);}return Encoding.UTF8.GetString(m.ToArray());}catch{stop.Cancel();throw;}}
         var running=cmd.ExecuteAsync(stop.Token);var stdout=Task.Run(()=>Drain(cmd.OutputStream));var stderr=Task.Run(()=>Drain(cmd.ExtendedOutputStream));
         Task.WhenAll(running,stdout,stderr).GetAwaiter().GetResult();ct.ThrowIfCancellationRequested();
@@ -45,7 +49,8 @@ internal static class PackedTransfer
     }
     internal static bool Probe(ServerSettings settings,string parent,CancellationToken ct)
     {
-        try{return Exec(settings,"import sys,os,ctypes,base64; assert sys.platform=='linux' and hasattr(ctypes.CDLL(None),'renameat2'); assert os.path.isdir(base64.b64decode(sys.argv[1])) and os.access(base64.b64decode(sys.argv[1]),os.W_OK); print('MSPACK1')",[parent],ct)=="MSPACK1";}
+        try{return Exec(settings,"import sys,os,ctypes,base64; assert sys.platform=='linux' and hasattr(ctypes.CDLL(None),'renameat2'); assert os.path.isdir(base64.b64decode(sys.argv[1])) and os.access(base64.b64decode(sys.argv[1]),os.W_OK); print('MSPACK1')",[parent],ct,probe:true)=="MSPACK1";}
+        catch(HostKeyException){throw;}
         catch when(!ct.IsCancellationRequested){return false;}
     }
     internal record ManifestItem(string Name,long Size,string? Hash);
@@ -121,8 +126,7 @@ internal static class PackedTransfer
             ExtractDownload(archive,stage,root.Local,plan,digest,ct,state);
             completed=true;state.SetPhase(TransferPhase.Completed);
         }finally{
-            if(localCreated&&remoteCreated&&!completed)state.Report(I18n.T("暫存檔可能仍存在：")+work, TransferEventKind.Cleanup);
-            else if(localCreated){try{if(File.Exists(archive))SafeMove.DeleteLocalObject(archive,false);SafeMove.DeleteLocalObject(work,true);}catch{state.Report(I18n.T("暫存檔可能仍存在：")+work, TransferEventKind.Cleanup);}}
+            if(localCreated){try{if(File.Exists(archive))SafeMove.DeleteLocalObject(archive,false);SafeMove.DeleteLocalObject(work,true);}catch{state.Report(I18n.T("暫存檔可能仍存在：")+work, TransferEventKind.Cleanup);}}
             if(remoteCreated){
                 if(!completed)state.Report(I18n.T("暫存檔可能仍存在：")+remoteWork, TransferEventKind.Cleanup);
                 else try{using var c=settings.Connect();if(c.Exists(remoteArchive))c.DeleteFile(remoteArchive);c.DeleteDirectory(remoteWork);}catch{state.Report(I18n.T("暫存檔可能仍存在：")+remoteWork, TransferEventKind.Cleanup);}

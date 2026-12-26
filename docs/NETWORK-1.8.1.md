@@ -1,3 +1,5 @@
+> Historical documentation only: v1.8.2.1 removed the elevated adapter broker and cleanup UI. Do not run the previous application to clean up adapters.
+
 # Temporary Hyper-V adapter — 1.8.1.0
 
 ## Start and stop

@@ -35,6 +35,7 @@ internal static class Program
             Test("theme preference and high contrast resolution",ThemePreferences);
             Test("filename and Unicode",Names);
             Test("long-path Internet zone and unsafe names",DownloadSecurity);
+            Test("security boundary policies",SecurityBoundaries);
             Test("embedded resources and four locales",Resources);
             Test("DPAPI isolated round trip",Credentials);
             Test("saved profiles and independent advanced settings",SavedProfiles);
@@ -64,6 +65,7 @@ internal static class Program
             Test("packed extraction MOTW and cleanup",PackedExtraction);
             Test("client TAR writer retains complete archive",PackedUploadArchive);
             Test("pinned MOTW and no-overwrite handle commit",PinnedCommit);
+            Test("native handle rename across directories and explicit overwrite",HandleRename);
             Test("server hash command and strict response parsing",HashCommands);
             Test("verification fallback only on unavailable digest",VerificationStrategies);
             Test("WebDAV loopback valid and hostile listings",DavListings);
@@ -76,6 +78,20 @@ internal static class Program
             Test("WebDAV diagnostics and upload pacing",DavDiagnostics);
         } finally { try { Directory.Delete(root,true); } catch(Exception e){failed++;Console.WriteLine("FAIL scratch cleanup: "+e.Message);} }
         Console.WriteLine($"{passed} passed, {failed} failed");return failed==0?0:1;
+    }
+    static void SecurityBoundaries()
+    {
+        Check(SecurityHardening.ValidInternetZone("[ZoneTransfer]\r\nZoneId=3\r\n"),"valid zone");
+        Check(SecurityHardening.ValidInternetZone("[ZoneTransfer]\nZoneId=4"),"restricted zone");
+        Check(!SecurityHardening.ValidInternetZone("[ZoneTransfer]\nZoneId=0\n[Other]\nZoneId=3"),"wrong section");
+        Check(!SecurityHardening.ValidInternetZone("[ZoneTransfer]\nZoneId=3\nZoneId=3"),"duplicate key");
+        Reject<IOException>(()=>SafeMove.RequireLocalDisk(@"\\server\share\file"));
+        Reject<IOException>(()=>SafeMove.RequireLocalDisk(@"\\?\UNC\server\share\file"));
+        Reject<NotSupportedException>(()=>RemoteConnection.Create(new LoginProfile("smb","example.invalid",445,"","","share")));
+        foreach(string bad in new[]{"127.0.0.1","10.1.2.3","169.254.1.2","192.168.1.1","100.64.1.1","::1","fe80::1","fc00::1","::ffff:127.0.0.1"})
+            Check(!HttpDirectDownload.PublicAddress(IPAddress.Parse(bad)),"private: "+bad);
+        foreach(string good in new[]{"8.8.8.8","2606:4700::1"})
+            Check(HttpDirectDownload.PublicAddress(IPAddress.Parse(good)),"public: "+good);
     }
     static void TrayPolicy()
     {
@@ -237,13 +253,42 @@ internal static class Program
             data.Write(Encoding.UTF8.GetBytes("fixture"));data.Flush(true);
             using var zone=SecurityHardening.MarkPinnedDownload(temp,data);
             File.WriteAllText(final,"occupied");
-            Reject<System.ComponentModel.Win32Exception>(()=>SafeMove.RenameManagement(data.SafeFileHandle,final));
+            try{
+                SafeMove.RenameManagement(data.SafeFileHandle,final);
+                throw new Exception("No-overwrite rename unexpectedly succeeded");
+            }catch(System.ComponentModel.Win32Exception ex){
+                Check(ex.NativeErrorCode is 80 or 183,"Expected an existing-file collision, got "+ex.NativeErrorCode);
+            }
             Check(File.ReadAllText(final)=="occupied","overwrote destination");
             File.Delete(final);
             SafeMove.RenameManagement(data.SafeFileHandle,final);
         }
         Check(!File.Exists(temp)&&File.ReadAllText(final)=="fixture","wrong object committed");
         SecurityHardening.RequireInternetZone(final);
+    }
+    static void HandleRename()
+    {
+        string left=Path.Combine(root,"native-rename-left"),right=Path.Combine(root,"native-rename-right");
+        Directory.CreateDirectory(left);Directory.CreateDirectory(right);
+        string source=Path.Combine(left,"source.txt"),target=Path.Combine(right,"目標.txt");
+        File.WriteAllText(source,"new data");File.WriteAllText(target,"old data");
+        SecurityHardening.MarkDownload(source,new TransferState(1));
+        SafeMove.Identity before;
+        using(var h=SafeMove.OpenManagement(source,false,true)){
+            before=SafeMove.Identify(h);
+            try{
+                SafeMove.RenameManagement(h,target);
+                throw new Exception("Cross-directory no-overwrite rename unexpectedly succeeded");
+            }catch(System.ComponentModel.Win32Exception ex){
+                Check(ex.NativeErrorCode is 80 or 183,"Expected cross-directory collision, got "+ex.NativeErrorCode);
+            }
+            Check(File.ReadAllText(target)=="old data","destination changed before overwrite");
+            SafeMove.RenameManagement(h,target,true);
+            var after=SafeMove.Identify(h);
+            Check(after.Volume==before.Volume&&after.Index==before.Index&&after.Size==before.Size,"source object identity changed");
+        }
+        Check(!File.Exists(source)&&File.ReadAllText(target)=="new data","cross-directory overwrite failed");
+        SecurityHardening.RequireInternetZone(target);
     }
     static void PackedExtraction()
     {
@@ -332,6 +377,8 @@ internal static class Program
             new(new("P2","fixture",2022),IPAddress.Parse("192.0.2.1"))};
         var plan=SourceAddressPool.Plan(new(rows,false,0),targets);
         Check(plan.Truncated&&plan.Probes.Length==SourceAddressPool.MaxProbes,"probe cap");
+        var reduced=SourceAddressPool.Plan(new(rows,false,0),targets,SourceAddressPool.MaxProbes-targets.Length);
+        Check(reduced.Truncated&&reduced.Probes.Length+targets.Length==SourceAddressPool.MaxProbes,"baseline and bound probes share cap");
         Check(plan.Probes.Any(x=>x.Source.Family==4)&&plan.Probes.Any(x=>x.Source.Family==6),"both families sampled");
         Check(plan.Probes.All(x=>x.Source.Candidate&&IPAddress.Parse(x.Source.IP).AddressFamily==x.Destination.IP.AddressFamily),"family and candidate guard");
         Check(CliProgram.ParseNetwork(["network"])==null,"inventory only");
@@ -344,9 +391,13 @@ internal static class Program
         using var ct=new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var probe=new SourceAddressPool.Probe(Row("127.0.0.1",4),new(new("P1","fixture",port),IPAddress.Loopback));
         var result=SourceAddressPool.ProbeOne(probe,ct.Token).GetAwaiter().GetResult();
-        Check(result.Status=="Connected"&&result.Milliseconds>=0,"bound local TCP socket");
+        Check(result.Status=="Connected"&&result.Milliseconds>=0&&result.LocalAddress=="127.0.0.1","bound local TCP socket");
         using var accepted=listener.AcceptTcpClientAsync(ct.Token).AsTask().GetAwaiter().GetResult();
         Check(!accepted.GetStream().DataAvailable,"no probe payload");
+        var baseline=SourceAddressPool.ProbeDefault(probe.Destination,ct.Token).GetAwaiter().GetResult();
+        Check(baseline.Status=="Connected"&&baseline.Source==""&&baseline.LocalAddress=="127.0.0.1","Windows automatic source");
+        using var baselineAccepted=listener.AcceptTcpClientAsync(ct.Token).AsTask().GetAwaiter().GetResult();
+        Check(!baselineAccepted.GetStream().DataAvailable,"no baseline payload");
     }
 
     static void Folders()
@@ -602,7 +653,7 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.1.0 已啟動").Contains("1.8.1.0"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.2.1 已啟動").Contains("1.8.2.1"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()
@@ -1003,6 +1054,12 @@ internal static class Program
             var content=QuickLook.Decode(kind,bytes);Check(content.Width==2&&content.Height==3&&content.Image==bytes,"static "+kind);
             Reject<QuickLook.Rejected>(()=>QuickLook.Decode(kind,bytes[..(bytes.Length/2)]));
         }
+        byte[] jpeg=Convert.FromBase64String(samples["jpeg"]);
+        foreach(byte marker in new byte[]{0x01,0x02,0xbf,0xc8,0xcc,0xdc,0xde,0xdf}){
+            // Small malformed marker in an otherwise tiny fixture; no decoder invocation.
+            byte[] malformed=[..jpeg[..2],0xff,marker,0,2,..jpeg[2..]];
+            Reject<QuickLook.Rejected>(()=>QuickLook.Decode("jpeg",malformed));
+        }
         byte[] png=Convert.FromBase64String(samples["png"]);
         BinaryPrimitives.WriteUInt32BigEndian(png.AsSpan(16),99999);
         Reject<QuickLook.Rejected>(()=>QuickLook.Decode("png",png));
@@ -1121,6 +1178,7 @@ internal static class Program
         Check(!File.Exists(wrong)&&TransferBudget.ReservedBytes==0,"hash mismatch never committed");
         using(var job=HttpDirectDownload.Open(Url("/weak"),null,ct))Check(!job.Ranged,"weak ETag falls back to full GET");
         using(var job=HttpDirectDownload.Open(Url("/redirect"),null,ct))Check(job.Ranged,"redirect resolved");
+        Reject<System.Net.Http.HttpRequestException>(()=>{using var job=HttpDirectDownload.Open(Url("/cross-origin"),null,ct);});
     }
     sealed class DirectFixture:IDisposable
     {
@@ -1141,6 +1199,7 @@ internal static class Program
                         string status="200 OK",extra="Content-Disposition: attachment; filename=fixture.bin\r\n",mime="application/octet-stream";
                         byte[] body=Payload;
                         if(path=="/html"||path=="/sniff"){body=Encoding.UTF8.GetBytes("<!DOCTYPE html><html>login</html>");if(path=="/html")mime="text/html";}
+                        else if(path=="/cross-origin"){status="302 Found";extra="Location: http://127.0.0.1:"+(Port==1?2:1)+"/range\r\n";body=[];}
                         else if(path=="/redirect"){status="302 Found";extra="Location: /range\r\n";body=[];}
                         else if(path=="/empty"){if(range.Length>0)status="416 Range Not Satisfiable";body=[];}
                         else if(path=="/unsafe-name"){extra="Content-Disposition: attachment; filename=CON.txt\r\n";}

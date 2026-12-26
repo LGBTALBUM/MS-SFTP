@@ -8,7 +8,10 @@ internal static class CredentialStore
     public static LoginProfile? Load(string dir)
     {
         if(!File.Exists(FileName(dir)))return null;
-        var clear=ProtectedData.Unprotect(File.ReadAllBytes(FileName(dir)),null,DataProtectionScope.CurrentUser);
+        using var input=new FileStream(FileName(dir),FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(input.Length is <=0 or >4*1024*1024)throw new IOException("Invalid legacy settings size.");
+        byte[] encrypted=new byte[(int)input.Length];input.ReadExactly(encrypted);
+        var clear=ProtectedData.Unprotect(encrypted,null,DataProtectionScope.CurrentUser);
         try{return JsonSerializer.Deserialize<LoginProfile>(clear);} finally{CryptographicOperations.ZeroMemory(clear);}
     }
     public static void Save(string dir,LoginProfile profile)

@@ -346,9 +346,10 @@ vm.runInContext(extract('function updateNetworkButtons(','function renderPaths('
 updateNetworkButtons();assert.equal($('networkDiscover').disabled,false);assert.equal($('networkProbe').disabled,true);
 state.networkProbeAvailable=true;updateNetworkButtons();assert.equal($('networkProbe').disabled,false);
 const a={candidate:true,family:6,prefixGroup:'2001:db8::/64',interfaceName:'<img src=x>',interfaceIndex:24,interfaceUp:true,ip:'2001:db8::2',prefixLength:128,kind:'ipv6-global',state:'Preferred',origin:'RouterAdvertisement',gateways:[]};
-renderNetworkDiagnostics({inventory:{addresses:[a],unreadableInterfaces:0},report:{results:[{source:a.ip,target:'P1',destination:'2001:db8::3',port:2022,status:'Connected',milliseconds:32}],unresolved:[]}});
-assert.ok($('networkResults').textContent.includes('<img src=x>'));assert.ok($('networkResults').textContent.includes('32.0 ms'));
+renderNetworkDiagnostics({inventory:{addresses:[a],unreadableInterfaces:0},report:{defaultRoutes:[{localAddress:'2001:db8::4',target:'P1',destination:'2001:db8::3',port:2022,status:'Connected',milliseconds:31}],results:[{source:a.ip,localAddress:a.ip,target:'P1',destination:'2001:db8::3',port:2022,status:'Connected',milliseconds:32}],unresolved:[]}});
+assert.ok($('networkResults').textContent.includes('<img src=x>'));assert.ok($('networkResults').textContent.includes('32.0 ms'));assert.ok($('networkResults').textContent.includes('不同本機來源位址'));assert.ok($('networkResults').textContent.includes('Windows 自動選址'));
 renderNetworkDiagnostics({error:'cancelled'});assert.equal($('networkResults').hidden,true);assert.equal($('networkResults').textContent,'');
 `,netCtx);
-assert.match(html,/<details[^>]*id="networkPanel"/);
+assert.match(html,/<details[^>]*id="networkPanel"/);assert.ok(!html.includes('id="networkAdapterStart"'));assert.ok(!src.includes("send('networkAdapterStart'") );
+assert.ok(!html.includes('id="networkAdapterCleanup"'));assert.ok(!src.includes("send('networkAdapterCleanup'") );
 console.log('PASS read-only network diagnostics controls and literal rendering');

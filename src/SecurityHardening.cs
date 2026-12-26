@@ -64,24 +64,58 @@ internal static class SecurityHardening
         using var stream=new FileStream(handle,FileAccess.Read);
         if(stream.Length>4096)throw new IOException("Invalid source security mark");
         using var reader=new StreamReader(stream,Encoding.ASCII);
-        if(!reader.ReadToEnd().Split('\n').Any(line=>line.Trim()=="ZoneId=3"))throw new IOException("Invalid source security mark");
+        if(!ValidInternetZone(reader.ReadToEnd()))throw new IOException("Invalid source security mark");
+    }
+    internal static bool ValidInternetZone(string contents)
+    {
+        bool inZone=false,seenSection=false,seenId=false;
+        foreach(string raw in contents.Split('\n')){
+            string line=raw.Trim();
+            if(line.Length==0||line.StartsWith(';'))continue;
+            if(line.Any(char.IsControl))return false;
+            if(line.StartsWith('[')){
+                if(!line.EndsWith(']'))return false;
+                inZone=line.Equals("[ZoneTransfer]",StringComparison.OrdinalIgnoreCase);
+                if(inZone){if(seenSection)return false;seenSection=true;}
+                continue;
+            }
+            int eq=line.IndexOf('=');
+            if(eq<0)return false;
+            if(!line[..eq].Trim().Equals("ZoneId",StringComparison.OrdinalIgnoreCase))continue;
+            if(!inZone||seenId||line[(eq+1)..].Trim() is not ("3" or "4"))return false;
+            seenId=true;
+        }
+        return seenSection&&seenId;
     }
     // Preserve the original Internet-zone stream exactly, including any source URL.
     // Refuse to publish a copy if the source stream cannot be read/written.
     internal static void PreserveZone(string source,string destination,CancellationToken ct)
     {
-        using var handle=OpenStream(ExtendedPath(source)+":Zone.Identifier",0x80000000,1,IntPtr.Zero,3,0x80,IntPtr.Zero);
+        using var input=SafeMove.OpenManagement(source,false,false,readData:true);
+        using var output=SafeMove.OpenManagement(destination,false,false);
+        using var zone=PreservePinnedZone(source,input,destination,output,ct);
+    }
+    internal static FileStream? PreservePinnedZone(string source,SafeFileHandle sourceHandle,string destination,SafeFileHandle destinationHandle,CancellationToken ct)
+    {
+        using var handle=OpenStream(ExtendedPath(source)+":Zone.Identifier",0x80000000,1,IntPtr.Zero,3,0x00200080,IntPtr.Zero);
         if(handle.IsInvalid){
             int error=Marshal.GetLastWin32Error();
-            if(error is 2 or 38) return; // no such named stream
+            if(error is 2 or 38) return null; // no such named stream
             throw new Win32Exception(error);
         }
+        var from=SafeMove.Identify(sourceHandle);var ads=SafeMove.Identify(handle);
+        if(from.Volume!=ads.Volume||from.Index!=ads.Index)throw new IOException("Source security stream identity changed.");
         using var input=new FileStream(handle,FileAccess.Read);
         if(input.Length>65536)throw new IOException("Zone.Identifier exceeds limit");
-        using var target=OpenStream(ExtendedPath(destination)+":Zone.Identifier",0x40000000,0,IntPtr.Zero,1,0x80,IntPtr.Zero);
-        if(target.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
-        using var output=new FileStream(target,FileAccess.Write);
-        FileOperationSecurity.CopyExact(input,output,input.Length,ct);output.Flush(true);
+        var target=OpenStream(ExtendedPath(destination)+":Zone.Identifier",0x40000000,4,IntPtr.Zero,1,0x00200080,IntPtr.Zero);
+        try{
+            if(target.IsInvalid)throw new Win32Exception(Marshal.GetLastWin32Error());
+            var dest=SafeMove.Identify(destinationHandle);var marked=SafeMove.Identify(target);
+            if(dest.Volume!=marked.Volume||dest.Index!=marked.Index)throw new IOException("Destination security stream identity changed.");
+            var output=new FileStream(target,FileAccess.Write);
+            try{FileOperationSecurity.CopyExact(input,output,input.Length,ct);output.Flush(true);return output;}
+            catch{output.Dispose();throw;}
+        }catch{target.Dispose();throw;}
     }
     // Keep real filenames and paths unchanged. Escape invisible formatting/control characters in display/logs.
     internal static string Visible(string value)

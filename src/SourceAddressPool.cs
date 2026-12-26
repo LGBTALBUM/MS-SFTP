@@ -16,8 +16,8 @@ internal static class SourceAddressPool
     internal sealed record Target(string Name,string Host,int Port);
     internal sealed record Destination(Target Target,IPAddress IP);
     internal sealed record Probe(Address Source,Destination Destination);
-    internal sealed record ProbeResult(string Source,string Target,string Destination,int Port,string Status,double? Milliseconds);
-    internal sealed record Report(ProbeResult[] Results,string[] Unresolved,bool Truncated);
+    internal sealed record ProbeResult(string Source,string Target,string Destination,int Port,string Status,double? Milliseconds,string? LocalAddress=null);
+    internal sealed record Report(ProbeResult[] Results,string[] Unresolved,bool Truncated,ProbeResult[] DefaultRoutes);
 
     internal static string Kind(IPAddress ip)
     {
@@ -83,7 +83,7 @@ internal static class SourceAddressPool
         return [new("P1",settings.Host,settings.Port)];
     }
 
-    internal static (Probe[] Probes,bool Truncated) Plan(Snapshot inventory,Destination[] destinations)
+    internal static (Probe[] Probes,bool Truncated) Plan(Snapshot inventory,Destination[] destinations,int limit=MaxProbes)
     {
         // Sample different interface/prefix groups before another address of
         // the same group. Alternate families to avoid exhausting the cap on IPv6.
@@ -102,7 +102,7 @@ internal static class SourceAddressPool
                 var source=group.Dequeue();
                 foreach(var destination in destinations){
                     if((destination.IP.AddressFamily==AddressFamily.InterNetworkV6?6:4)!=source.Family)continue;
-                    if(rows.Count==MaxProbes){truncated=true;break;}
+                    if(rows.Count>=Math.Clamp(limit,0,MaxProbes)){truncated=true;break;}
                     rows.Add(new(source,destination));
                 }
                 if(truncated)break;
@@ -112,24 +112,32 @@ internal static class SourceAddressPool
         return (rows.ToArray(),truncated);
     }
 
-    internal static async Task<ProbeResult> ProbeOne(Probe probe,CancellationToken ct)
+    internal static Task<ProbeResult> ProbeOne(Probe probe,CancellationToken ct)=>
+        ProbeSocket(probe.Destination,IPAddress.Parse(probe.Source.IP),ct);
+
+    // Compare the exact same target IP/port with Windows' automatic source
+    // selection. The socket only exists for this explicitly requested probe.
+    internal static Task<ProbeResult> ProbeDefault(Destination destination,CancellationToken ct)=>
+        ProbeSocket(destination,null,ct);
+
+    static async Task<ProbeResult> ProbeSocket(Destination dst,IPAddress? source,CancellationToken ct)
     {
-        var source=IPAddress.Parse(probe.Source.IP);var dst=probe.Destination;
-        string status;double? milliseconds=null;
+        string status;double? milliseconds=null;string? localAddress=null;
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(3));
         try{
-            using var socket=new Socket(source.AddressFamily,SocketType.Stream,ProtocolType.Tcp);
-            if(source.AddressFamily==AddressFamily.InterNetworkV6)socket.DualMode=false;
-            socket.Bind(new IPEndPoint(source,0));
+            using var socket=new Socket(dst.IP.AddressFamily,SocketType.Stream,ProtocolType.Tcp);
+            if(dst.IP.AddressFamily==AddressFamily.InterNetworkV6)socket.DualMode=false;
+            if(source!=null)socket.Bind(new IPEndPoint(source,0));
             var watch=Stopwatch.StartNew();
             await socket.ConnectAsync(new IPEndPoint(dst.IP,dst.Target.Port),deadline.Token).ConfigureAwait(false);
             milliseconds=Math.Round(watch.Elapsed.TotalMilliseconds,1);
+            localAddress=(socket.LocalEndPoint as IPEndPoint)?.Address.ToString();
             status="Connected";
         }catch(OperationCanceledException) when(!ct.IsCancellationRequested){status="Timeout";}
         catch(SocketException ex){ct.ThrowIfCancellationRequested();status=ex.SocketErrorCode.ToString();}
         ct.ThrowIfCancellationRequested();
-        return new(probe.Source.IP,dst.Target.Name,dst.IP.ToString(),dst.Target.Port,status,milliseconds);
+        return new(source?.ToString()??"",dst.Target.Name,dst.IP.ToString(),dst.Target.Port,status,milliseconds,localAddress);
     }
 
     internal static async Task<Report> ProbeAsync(Snapshot inventory,Target[] targets,CancellationToken ct)
@@ -152,7 +160,15 @@ internal static class SourceAddressPool
             }catch(SocketException){unresolved.Add(target.Name);}
             catch(OperationCanceledException) when(!ct.IsCancellationRequested){unresolved.Add(target.Name);}
         }
-        var plan=Plan(inventory,destinations.ToArray());truncated|=plan.Truncated;
+        var unique=destinations.Distinct().ToArray();
+        // The baseline and bound probes share one strict total connection cap.
+        var defaults=new ProbeResult[unique.Length];
+        for(int start=0;start<defaults.Length;start+=4){
+            ct.ThrowIfCancellationRequested();
+            var batch=await Task.WhenAll(unique.Skip(start).Take(4).Select(p=>ProbeDefault(p,ct))).ConfigureAwait(false);
+            Array.Copy(batch,0,defaults,start,batch.Length);
+        }
+        var plan=Plan(inventory,unique,MaxProbes-defaults.Length);truncated|=plan.Truncated;
         var results=new ProbeResult[plan.Probes.Length];
         // At most four simultaneous connections. No SSH handshake, payload, or auth.
         for(int start=0;start<results.Length;start+=4){
@@ -160,6 +176,6 @@ internal static class SourceAddressPool
             var batch=await Task.WhenAll(plan.Probes.Skip(start).Take(4).Select(p=>ProbeOne(p,ct))).ConfigureAwait(false);
             Array.Copy(batch,0,results,start,batch.Length);
         }
-        return new(results,unresolved.ToArray(),truncated||inventory.Truncated);
+        return new(results,unresolved.ToArray(),truncated||inventory.Truncated,defaults);
     }
 }

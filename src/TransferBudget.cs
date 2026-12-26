@@ -46,7 +46,7 @@ internal static class TransferBudget
     [return:MarshalAs(UnmanagedType.Bool)] static extern bool FreeSpace(string path,out ulong available,out ulong total,out ulong free);
     static long Available(string path)
     {
-        string directory=Path.GetDirectoryName(Path.GetFullPath(path))??throw new IOException(I18n.T("無法確認目的磁碟空間。"));
+        string directory=Path.GetDirectoryName(SafeMove.RequireLocalDisk(path))??throw new IOException(I18n.T("無法確認目的磁碟空間。"));
         if(!FreeSpace(Path.EndsInDirectorySeparator(directory)?directory:directory+Path.DirectorySeparatorChar,out ulong available,out _,out _))
             throw new IOException(I18n.T("無法確認目的磁碟空間。"),new Win32Exception(Marshal.GetLastWin32Error()));
         return (long)Math.Min(available,(ulong)long.MaxValue);

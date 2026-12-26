@@ -38,12 +38,15 @@ internal static class FolderTransfer
     }
     internal static void CheckLocal(string path,bool directory)
     {
-        var a=File.GetAttributes(path);
-        if((a&FileAttributes.ReparsePoint)!=0||((a&FileAttributes.Directory)!=0)!=directory)throw Error(Unsafe);
-        for(var p=Path.GetDirectoryName(path);p!=null;p=Path.GetDirectoryName(p)){
-            a=File.GetAttributes(p);
+        path=SafeMove.RequireLocalDisk(path);
+        var ancestors=new Stack<string>();
+        for(var p=Path.GetDirectoryName(path);p!=null;p=Path.GetDirectoryName(p))ancestors.Push(p);
+        foreach(string p in ancestors){
+            var a=File.GetAttributes(p);
             if((a&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=FileAttributes.Directory)throw Error(Unsafe);
         }
+        var leaf=File.GetAttributes(path);
+        if((leaf&FileAttributes.ReparsePoint)!=0||((leaf&FileAttributes.Directory)!=0)!=directory)throw Error(Unsafe);
     }
     // SSH.NET GetAttributes canonicalises with REALPATH first, so it can hide a
     // symlink. Inspect each path component in its parent's directory listing.
@@ -86,7 +89,7 @@ internal static class FolderTransfer
             parent=TransferEngine.JoinRemote(parent,name);
         }
     }
-    internal static bool RemoteExists(SftpClient client,string path,CancellationToken ct)=>FindRemote(client,RemoteParent(path),path[(path.LastIndexOf('/')+1)..],ct)!=null;
+    internal static bool RemoteExists(SftpClient client,string path,CancellationToken ct)=>RemoteEntries(client,RemoteParent(path),ct).Any(e=>e.Name.Equals(path[(path.LastIndexOf('/')+1)..],StringComparison.OrdinalIgnoreCase));
     static string RemoteParent(string path)=>path[..Math.Max(1,path.LastIndexOf('/'))];
     // Only paths found during the scan may be replaced by this queue.
     // Descendants of a missing directory cannot already exist.
@@ -113,8 +116,11 @@ internal static class FolderTransfer
     internal static bool CheckRemoteDestination(SftpClient c,string path,bool directory,bool overwrite,CancellationToken ct)
     {
         CheckRemote(c,RemoteParent(path),true,ct);
-        var entry=FindRemote(c,RemoteParent(path),path[(path.LastIndexOf('/')+1)..],ct);
-        if(entry==null)return false;
+        string name=path[(path.LastIndexOf('/')+1)..];
+        var matches=RemoteEntries(c,RemoteParent(path),ct).Where(x=>x.Name.Equals(name,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(matches.Length==0)return false;
+        if(matches.Length!=1||matches[0].Name!=name)throw Error(Exists);
+        var entry=matches[0];
         if(!overwrite)throw Error(Exists);
         if(entry.IsSymbolicLink||(directory?!entry.IsDirectory:!entry.IsRegularFile))throw Error(Unsafe);
         return true;
@@ -188,13 +194,16 @@ internal static class FolderTransfer
     }
     internal static bool LocalExists(string path)
     {
+        path=SafeMove.RequireLocalDisk(path);
         try{_ = File.GetAttributes(path);return true;}catch(FileNotFoundException){return false;}catch(DirectoryNotFoundException){return false;}
     }
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="CreateDirectoryW")]
     [return:MarshalAs(UnmanagedType.Bool)] static extern bool CreateNewDirectory(string path,IntPtr security);
     internal static void MakeLocalDirectory(string path)
     {
-        if(!CreateNewDirectory(path,IntPtr.Zero))throw new IOException(I18n.T("無法建立目的資料夾。"),new Win32Exception(Marshal.GetLastWin32Error()));
+        path=SafeMove.RequireLocalDisk(path);
+        CheckLocal(Path.GetDirectoryName(path)!,true);
+        if(!CreateNewDirectory(SecurityHardening.ExtendedPath(path),IntPtr.Zero))throw new IOException(I18n.T("無法建立目的資料夾。"),new Win32Exception(Marshal.GetLastWin32Error()));
     }
     // Recheck before each job. A hostile concurrent filesystem mutation can still race
     // the path-based SFTP/Windows APIs; never delete source directories or roll back trees.

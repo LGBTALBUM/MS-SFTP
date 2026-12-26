@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -13,6 +15,8 @@ internal sealed class HttpDirectDownload : IDisposable
     const int ProbeBytes=4096;
     readonly HttpClient client;
     readonly Uri original;
+    readonly bool usesProxy;
+    readonly ConcurrentDictionary<string,IPAddress[]> pinnedAddresses=new(StringComparer.OrdinalIgnoreCase);
     Uri final;
     HttpResponseMessage? full;
     Stream? source;
@@ -36,11 +40,54 @@ internal sealed class HttpDirectDownload : IDisposable
     HttpDirectDownload(Uri url,ProxySettings? proxy)
     {
         original=final=url;
-        client=new HttpClient(new SocketsHttpHandler{
+        usesProxy=proxy!=null;
+        var handler=new SocketsHttpHandler{
             AllowAutoRedirect=false,UseCookies=false,UseProxy=proxy!=null,Proxy=proxy?.Web(),
             AutomaticDecompression=DecompressionMethods.None,ConnectTimeout=TimeSpan.FromSeconds(20),
             MaxConnectionsPerServer=64,MaxResponseHeadersLength=64
-        }){Timeout=Timeout.InfiniteTimeSpan};
+        };
+        if(!usesProxy)handler.ConnectCallback=ConnectPinned;
+        client=new HttpClient(handler){Timeout=Timeout.InfiniteTimeSpan};
+    }
+    static bool SameAuthority(Uri a,Uri b)=>a.Scheme==b.Scheme&&a.IdnHost.Equals(b.IdnHost,StringComparison.OrdinalIgnoreCase)&&a.Port==b.Port;
+    internal static bool PublicAddress(IPAddress ip)
+    {
+        if(ip.IsIPv4MappedToIPv6)ip=ip.MapToIPv4();
+        byte[] b=ip.GetAddressBytes();
+        if(b.Length==4)return b[0]!=0&&b[0]!=10&&b[0]!=127&&b[0]<224&&
+            !(b[0]==100&&b[1] is >=64 and <=127)&&!(b[0]==169&&b[1]==254)&&
+            !(b[0]==172&&b[1] is >=16 and <=31)&&!(b[0]==192&&b[1]==168)&&
+            !(b[0]==192&&b[1]==0)&&!(b[0]==198&&b[1] is 18 or 19)&&
+            !(b[0]==198&&b[1]==51&&b[2]==100)&&!(b[0]==203&&b[1]==0&&b[2]==113);
+        // Only global unicast; reject special translation/tunnelling and documentation ranges.
+        return b.Length==16&&(b[0]&0xe0)==0x20&&
+            !(b[0]==0x20&&b[1]==0x02)&&!(b[0]==0x20&&b[1]==0x01&&b[2]<2)&&
+            !(b[0]==0x20&&b[1]==0x01&&b[2]==0x0d&&b[3]==0xb8);
+    }
+    async ValueTask<Stream> ConnectPinned(SocketsHttpConnectionContext context,CancellationToken ct)
+    {
+        var uri=context.InitialRequestMessage.RequestUri??throw Error("Invalid HTTP destination.");
+        string key=uri.GetLeftPart(UriPartial.Authority);
+        if(!pinnedAddresses.TryGetValue(key,out var addresses)){
+            IPAddress[] resolved=await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host,ct).ConfigureAwait(false);
+            var publicAddresses=resolved.Where(PublicAddress).ToArray();
+            // Directly entered private hosts remain usable. Redirects to a different origin
+            // must be public, and a mixed DNS answer never permits private fallback.
+            addresses=SameAuthority(original,uri)&&publicAddresses.Length==0?resolved:publicAddresses;
+            if(addresses.Length==0)throw Error("HTTP redirect to a non-public network is blocked.");
+            addresses=pinnedAddresses.GetOrAdd(key,addresses);
+        }
+        Exception? last=null;
+        foreach(var address in addresses){
+            ct.ThrowIfCancellationRequested();
+            var socket=new Socket(address.AddressFamily,SocketType.Stream,ProtocolType.Tcp);
+            try{
+                await socket.ConnectAsync(new IPEndPoint(address,context.DnsEndPoint.Port),ct).ConfigureAwait(false);
+                return new NetworkStream(socket,ownsSocket:true);
+            }catch(SocketException ex){last=ex;socket.Dispose();}
+            catch{socket.Dispose();throw;}
+        }
+        throw new IOException("HTTP connection failed.",last);
     }
     internal static HttpDirectDownload Open(string url,ProxySettings? proxy,CancellationToken ct)
     {
@@ -69,6 +116,7 @@ internal sealed class HttpDirectDownload : IDisposable
                 if(next==null||!Uri.TryCreate(uri,next,out var resolved))throw Error("HTTP 重新導向不合法。");
                 // Discard fragments, never forward saved origin credentials, prohibit TLS downgrade.
                 var dest=ParseUrl(resolved.AbsoluteUri);
+                if(usesProxy&&!SameAuthority(original,dest))throw Error("Cross-origin HTTP redirects through a proxy are blocked.");
                 if(uri.Scheme=="https"&&dest.Scheme!="https")throw Error("HTTP 重新導向不合法。");
                 uri=dest;
             }

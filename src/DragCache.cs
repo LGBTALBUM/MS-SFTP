@@ -14,7 +14,9 @@ internal sealed class DragCache : IDisposable
     static bool Plain(FileSystemInfo d) => (d.Attributes&FileAttributes.ReparsePoint)==0;
     public static void CheckAncestors(string path)
     {
-        for(DirectoryInfo? d=new(path);d!=null;d=d.Parent)
+        var ancestors=new Stack<DirectoryInfo>();
+        for(DirectoryInfo? d=new(SafeMove.RequireLocalDisk(path));d!=null;d=d.Parent)ancestors.Push(d);
+        foreach(var d in ancestors)
             if(d.Exists&&!Plain(d))throw new IOException(I18n.T("拖曳暫存目錄包含重解析點，已拒絕寫入。"));
     }
     public void EnsureRoot()
@@ -79,15 +81,15 @@ internal sealed class DragCache : IDisposable
                 string marker=Path.Combine(d.FullName,".lease");
                 try{
                     if(!File.Exists(marker)||(File.GetAttributes(marker)&FileAttributes.ReparsePoint)!=0||File.GetLastWriteTimeUtc(marker)>cutoff)continue;
-                    using(var guard=new FileStream(marker,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
-                        if(File.GetLastWriteTimeUtc(marker)>cutoff)continue;
+                    using(var guard=SafeMove.OpenResumeFile(marker,false)){
+                        if(DateTime.FromFileTimeUtc(SafeMove.Identify(guard.SafeFileHandle).LastWrite)>cutoff)continue;
                         var folders=d.EnumerateDirectories().Take(4097).ToArray();
                         if(folders.Length>4096||d.EnumerateFiles().Any(f=>f.Name!=".lease")||folders.Any(f=>!Plain(f)||!Guid.TryParseExact(f.Name,"N",out _)))continue;
                         bool all=true;
                         foreach(var folder in folders)if(!TryRemoveFolder(folder.FullName,cutoff))all=false;
                         if(!all)continue;
+                        SafeMove.DeleteManagement(guard.SafeFileHandle);
                     }
-                    using(var h=SafeMove.OpenCacheDelete(marker,root,false))SafeMove.DeleteManagement(h);
                     using(var h=SafeMove.OpenCacheDelete(d.FullName,root,true))SafeMove.DeleteManagement(h);removed++;
                 }catch(IOException){}catch(UnauthorizedAccessException){}catch(System.ComponentModel.Win32Exception){}
             }

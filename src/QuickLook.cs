@@ -188,7 +188,7 @@ internal static class QuickLook
             if(scan&&(marker==0x00||(marker is >=0xd0 and <=0xd7)))continue;
             scan=false;
             if(marker==0xd9){if(!sawScan||w==0||p!=b.Length)throw Bad();return(w,h);}
-            if((marker is 0x00 or 0xd8 or 0xdc or 0xde or 0xdf)||(marker is >=0xd0 and <=0xd7)||p>b.Length-2)throw Bad();
+            if(marker is not (0xc0 or 0xc1 or 0xc2 or 0xc4 or 0xdb or 0xdd or 0xda or >=0xe0 and <=0xef or 0xfe)||p>b.Length-2)throw Bad();
             int n=Be16(b[p..]);if(n<2||n>b.Length-p)throw Bad();
             if(marker is >=0xc0 and <=0xcf and not (0xc4 or 0xc8 or 0xcc)){
                 if(marker is not (0xc0 or 0xc1 or 0xc2)||w!=0||n<8)throw Bad();

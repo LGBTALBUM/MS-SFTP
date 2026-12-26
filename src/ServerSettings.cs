@@ -22,7 +22,8 @@ internal sealed record ServerSettings(string Host, int Port, string User, string
         if(new DriveInfo(Path.GetPathRoot(path)!).DriveType!=DriveType.Fixed)
             throw new IOException("SFTP private key must be on a local fixed drive.");
         FolderTransfer.CheckLocal(path,false);
-        using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        using var handle=SafeMove.OpenManagement(path,false,false,readData:true);
+        using var file=new FileStream(handle,FileAccess.Read);
         if(file.Length is <=0 or >1048576)throw new IOException("Invalid SFTP private key size.");
         return Password.Length==0?new PrivateKeyFile(file):new PrivateKeyFile(file,Password);
     }

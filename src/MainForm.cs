@@ -34,7 +34,6 @@ internal sealed partial class MainForm : GlassForm
     readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
     readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web);
     readonly string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MS-SFTP");
-    readonly NetworkAdapterManager networkAdapter;
     Dictionary<string, string> pins = new(StringComparer.OrdinalIgnoreCase);
     ServerSettings? settings;
     string localDir = "", remoteDir = "";
@@ -55,12 +54,11 @@ internal sealed partial class MainForm : GlassForm
 
     public MainForm()
     {
-        networkAdapter=new NetworkAdapterManager(dataDir);
         I18n.Load(dataDir);
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
         windowSnap.Attach(this);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.1.0";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.2.1";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -143,7 +141,7 @@ internal sealed partial class MainForm : GlassForm
     static bool CanReceive(string id,string type)=>id=="preview"?type is "language" or "theme":type switch {
         "log"=>id=="logs", "job" or "stats"=>id=="transfer",
         "cache" or "windows" or "clearPassword" or "profiles" or "newProfile" or "profile" or "forgot" or "keySelected"=>id=="connection",
-        "advanced" or "advancedStatus" or "networkDiagnostics" or "networkAdapterStatus"=>id=="advanced", "urlOptions" or "urlProxy" or "urlNotice" or "urlAccepted"=>id=="url", "clearSavedLogin"=>id=="connection", _=>true
+        "advanced" or "advancedStatus" or "networkDiagnostics"=>id=="advanced", "urlOptions" or "urlProxy" or "urlNotice" or "urlAccepted"=>id=="url", "clearSavedLogin"=>id=="connection", _=>true
     };
     int queuedLogs,droppedLogs;
     void EnqueueLog(string message,string level)
@@ -178,7 +176,7 @@ internal sealed partial class MainForm : GlassForm
         }
         finally {drainingLogs=false;}
     }
-    void State(){Send("state",new {busy,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,cancelId=cancellationScope.Id,directUrlActive,networkProbeAvailable=SourceAddressPool.Targets(settings).Length>0,networkAdapterActive=networkAdapter.ActiveLease!=null,networkAdapterNoExternal,networkAdapterBlockedSwitch,networkAdapterBlockedMessage,networkAdapterStale=networkAdapter.StaleLeases().Length,networkAdapterOwnedElsewhere=networkAdapter.ForeignActiveLeases().Length>0,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
+    void State(){Send("state",new {busy,connected=Connected,cancellable=cancellation!=null&&!cancellation.IsCancellationRequested,cancelId=cancellationScope.Id,directUrlActive,networkProbeAvailable=SourceAddressPool.Targets(settings).Length>0,protocol=alternate?.Protocol??(settings!=null?"sftp":draftProtocol)}); UpdateExportControls();}
     void PublishWindows()=>Send("windows",windows.ToDictionary(x=>x.Key,x=>x.Value.Form.Visible));
     async Task Toggle(string id,bool showOnly=false)
     {
@@ -363,7 +361,7 @@ internal sealed partial class MainForm : GlassForm
     static Options ReadOptions(JsonElement e) => new(Int(e,"up",1,64), Int(e,"down",1,64), Int(e,"chunk",1,256), e.GetProperty("verify").GetBoolean(),e.TryGetProperty("adaptive",out var a)&&a.GetBoolean(),e.TryGetProperty("serverHash",out var h)&&h.GetBoolean(),e.TryGetProperty("resume",out var r)&&r.GetBoolean(),e.TryGetProperty("pack",out var p)&&p.GetBoolean(),e.TryGetProperty("autoHash",out var ah)&&ah.GetBoolean());
     internal static bool AllowedAction(string id,string action)=>action=="ready"||(id switch {
         "connection"=>action is "connect" or "chooseKey" or "disconnect" or "language" or "toggle" or "draftProtocol" or "selectProfile" or "forget" or "layout" or "downloadUrl" or "theme",
-        "advanced"=>action is "advancedApply" or "advancedReset" or "networkDiscover" or "networkProbe" or "networkAdapterStart" or "networkAdapterStop" or "networkAdapterCleanup",
+        "advanced"=>action is "advancedApply" or "advancedReset" or "networkDiscover" or "networkProbe",
         "url"=>action is "directDownload" or "cancel",
         "local"=>action is "manage" or "local" or "selection" or "nativeDrag" or "upload" or "download" or "preview",
         "remote"=>action is "manage" or "remote" or "selection" or "nativeDrag" or "upload" or "download" or "pickUpload" or "saveDownload" or "externalDrop" or "dropError" or "preview",
@@ -382,7 +380,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.1.0 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.2.1 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
@@ -447,9 +445,6 @@ internal sealed partial class MainForm : GlassForm
             if(action=="dropError"&&id=="remote"){Log(I18n.T("WebView2 拖放失敗：")+Str(e,"message")+I18n.T("；可改拖至遠端窗口底部的原生拖放區。"),"warn");return;}
             if (busy) {if(action is "externalDrop" or "upload" or "download")Log(I18n.T("目前有傳輸任務，未接受拖放。"),"warn");return;}
             if(action is "networkDiscover" or "networkProbe"){await RefreshNetworkDiagnostics(action=="networkProbe");return;}
-            if(action=="networkAdapterStart"){await StartTemporaryNetworkAdapter(Str(e,"switchName"));return;}
-            if(action=="networkAdapterStop"){await StopTemporaryNetworkAdapter();return;}
-            if(action=="networkAdapterCleanup"){await CleanupStaleNetworkAdapter();return;}
             if(action=="advancedReset" && id=="advanced"){PublishAdvanced();return;}
             if(action=="advancedApply" && id=="advanced"){ApplyAdvanced(e);return;}
             switch (action)
@@ -499,10 +494,11 @@ internal sealed partial class MainForm : GlassForm
     }
     void LoadLocal(string path)
     {
+        FolderTransfer.CheckLocal(path,true);
         var dir = new DirectoryInfo(path);
         var entries = new List<Entry>();
         if (dir.Parent != null) entries.Add(new("..",dir.Parent.FullName,true,0));
-        entries.AddRange(TransferBudget.BoundedList(dir.EnumerateFileSystemInfos()).OrderByDescending(x=>x is DirectoryInfo).ThenBy(x=>x.Name).Select(x=>new Entry(x.Name,x.FullName,x is DirectoryInfo,x is FileInfo f?f.Length:0,Modified:x.LastWriteTimeUtc)));
+        entries.AddRange(TransferBudget.BoundedList(dir.EnumerateFileSystemInfos()).Where(x=>(x.Attributes&FileAttributes.ReparsePoint)==0).OrderByDescending(x=>x is DirectoryInfo).ThenBy(x=>x.Name).Select(x=>new Entry(x.Name,x.FullName,x is DirectoryInfo,x is FileInfo f?f.Length:0,Modified:x.LastWriteTimeUtc)));
         CheckPaneBudget(entries); ClearExportSelection("local"); localDir = dir.FullName; locals = entries; PublishPane(true);
     }
     static (string Path, List<Entry> Entries) ReadRemote(ServerSettings s, string path)
@@ -612,9 +608,10 @@ internal sealed partial class MainForm : GlassForm
     }
     async Task ConnectAlternate(LoginProfile p,bool remember)
     {
-        if(p.Protocol is "ftp" or "http") if(MessageBox.Show(this,I18n.T("此協定不加密傳輸，帳密及檔案可能被讀取。仍要連線？"),I18n.T("未加密連線"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         SetBusy(true); RemoteConnection? candidate=null;
-        try {candidate=await Task.Run(()=>RemoteConnection.Create(p));if(p.Protocol=="smb"){var security=await SmbSecurity.InspectAsync(p.Host.Trim(),p.Root.Trim('/','\\'));Log(security.Message,security.Protected?"info":"warn");if(!security.Protected)throw new IOException(security.Message);}var result=await Task.Run(()=>candidate.List("/"));CheckPaneBudget(result.Entries);alternate=candidate;candidate=null;SetRemote(result);SaveLogin(p,remember);Send("clearPassword",new{});Log(I18n.F("已連線：{0} · {1}", p.Protocol, p.Host),"ok");}
+        try {
+        if(p.Protocol is "ftp" or "http") if(MessageBox.Show(this,I18n.T("此協定不加密傳輸，帳密及檔案可能被讀取。仍要連線？"),I18n.T("未加密連線"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        candidate=await Task.Run(()=>RemoteConnection.Create(p));var result=await Task.Run(()=>candidate.List("/"));CheckPaneBudget(result.Entries);alternate=candidate;candidate=null;SetRemote(result);SaveLogin(p,remember);Send("clearPassword",new{});Log(I18n.F("已連線：{0} · {1}", p.Protocol, p.Host),"ok");}
         finally {candidate?.Dispose();SetBusy(false);}
     }
     async Task NavigateRemote(string path)
@@ -640,7 +637,7 @@ internal sealed partial class MainForm : GlassForm
     async Task TransferFolders(List<Entry> entries,bool up,bool move,string? sourceBase=null,string? localBaseOverride=null)
     {
         var s=settings;var other=alternate;if(s==null&&other==null)return;
-        if(move&&MessageBox.Show(this,I18n.T("資料夾只支援複製，保留所有來源。繼續？"),I18n.T("安全移動確認"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(move){SetBusy(true);try{if(MessageBox.Show(this,I18n.T("資料夾只支援複製，保留所有來源。繼續？"),I18n.T("安全移動確認"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;}finally{SetBusy(false);}}
         string lb=localBaseOverride??sourceBase??localDir,rb=remoteDir;
         if(up&&entries.Any(e=>IsExportCachePath(e.Path)))throw new IOException(I18n.T("資料夾含有不安全的名稱、連結或特殊檔案，已停止。"));
         List<FolderTransfer.Item> plan; bool packed=false;

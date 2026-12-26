@@ -1,3 +1,21 @@
+## 1.8.2.1 — Security hotfix
+- Remove the legacy elevated network adapter broker and all GUI cleanup entry points; diagnostics remain experimental and read-only.
+- Temporarily disable SMB and reject UNC/network drive paths in local file checks. Refuse elevated GUI startup.
+- Strict JPEG marker allowlist, stricter MOTW INI parsing, pinned file copy/upload and parent-relative rename.
+- HTTP direct: pin DNS addresses for direct connections, reject non-public cross-origin redirects and cross-origin proxy redirects.
+- Packed-transfer bounded probe and explicit host-key mismatch propagation; clean downloaded archives on failure.
+- Remote SFTP management deletion uses listed objects; remote rename/cut-paste disabled pending safe path handling. Remaining remote path races and FTP listing limits are not resolved.
+- Windows integration tests required before release.
+
+## 1.8.2.0 — Experimental network stability and non-interference
+
+- Permanently designate networking experiments as opt-in diagnostics, never a default transfer path.
+- Compare Windows-selected TCP source addresses with explicitly bound existing IPv4/IPv6 addresses for the same configured destination. The combined cap is 24 connections, four concurrently.
+- Separate global IPv6, ULA and heuristic /64 groups; report a distinct local source without claiming a separate WAN or public address.
+- Remove Hyper-V adapter creation from the UI and elevated broker. Retain explicit, exact-lease legacy cleanup only.
+- No Wintun driver installation, adapter creation, route, DNS, proxy or browser changes. Wintun requires a routed peer and remains a future isolated experiment.
+- Incorporate the 1.8.1 folder overwrite, SFTP compatibility rename, successful backup cleanup and security test TargetPath hotfixes.
+
 ## 1.8.1.0 — Temporary Hyper-V management adapter experiment
 
 - Add an explicit, UAC-confirmed action to create a temporary Management OS vNIC on a named, pre-existing Hyper-V External vSwitch. The app never creates or reconfigures the vSwitch or physical NIC.

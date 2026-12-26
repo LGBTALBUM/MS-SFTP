@@ -76,7 +76,7 @@ internal static class CliProgram
             "network" => """
                 Usage: MS-SFTP-cli network [--host HOST [--port PORT]]
                   Without --host: local network inventory only (no external requests).
-                  With --host: bounded direct TCP probes using discovered source IPs.
+                  With --host: compare automatic Windows source selection with bounded source-bound TCP probes.
                   --port PORT          Destination TCP port (default 22).
                   No SSH authentication, proxy use, payload or network configuration changes.
                   TCP success is not proof of WAN identity or SSH host key.
@@ -281,7 +281,7 @@ internal static class CliProgram
             var inventory=await Task.Run(SourceAddressPool.Discover,ct);
             ct.ThrowIfCancellationRequested();
             var report=target==null?null:await SourceAddressPool.ProbeAsync(inventory,[target],ct);
-            code=report!=null&&!report.Results.Any(r=>r.Status=="Connected")?4:0;
+            code=report!=null&&!report.Results.Concat(report.DefaultRoutes).Any(r=>r.Status=="Connected")?4:0;
             output.WriteLine(JsonSerializer.Serialize(new {ok=code==0,command="network",inventory,report,capturedAt=DateTimeOffset.UtcNow},new JsonSerializerOptions(JsonSerializerDefaults.Web)));
             return code;
         }catch(Usage ex){err.WriteLine(ex.Message);code=2;}
