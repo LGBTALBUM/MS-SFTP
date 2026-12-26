@@ -20,6 +20,7 @@ internal sealed class MtsgRemote : RemoteConnection
     readonly HttpClient client;
     readonly Uri origin;
     readonly string token;
+    internal string Backend {get;}="Native QUIC / HTTP/3";
     static readonly Regex NamePattern = new(@"\A[a-zA-Z0-9][a-zA-Z0-9._ -]{0,119}\z", RegexOptions.CultureInvariant);
     internal static bool ValidName(string name) => NamePattern.IsMatch(name) &&
         !name.EndsWith('.') && !name.EndsWith(' ') && MainForm.SafeWindowsName(name) && !Regex.IsMatch(name.Split('.')[0].TrimEnd(),@"\A(?:COM|LPT)[0-9]\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
@@ -51,7 +52,12 @@ internal sealed class MtsgRemote : RemoteConnection
             throw new ArgumentException("Invalid MTSG host or port.");
         origin=new UriBuilder("https",host.Trim('[',']'),p.Port).Uri;
         token=p.Password;
-        if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,20348)||!QuicConnection.IsSupported)throw new PlatformNotSupportedException("MTSG HTTP/3 requires a QUIC-capable Windows runtime (Windows 11 / Server 2022 or newer). Other MS-SFTP protocols remain available.");
+        if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,20348)||!QuicConnection.IsSupported){
+            if(!File.Exists(MtsgQuicBridge.Executable))throw new PlatformNotSupportedException("MTSG QUIC helper is missing. Build or install MS-SFTP-MTSG-QUIC.exe next to MS-SFTP.exe. Other protocols remain available.");
+            Backend="Go QUIC / HTTP/3";
+            client=new HttpClient(new MtsgQuicBridge(pin)){Timeout=Timeout.InfiniteTimeSpan};
+            return;
+        }
         var handler=new SocketsHttpHandler {
             AllowAutoRedirect=false, UseProxy=false, UseCookies=false,
             AutomaticDecompression=DecompressionMethods.None, ConnectTimeout=TimeSpan.FromSeconds(10),

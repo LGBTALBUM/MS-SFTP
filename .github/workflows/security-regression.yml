@@ -68,6 +68,10 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/mtsg-quic/go.mod
+          cache: false
       - name: Publish and verify architecture
         shell: pwsh
         run: |
@@ -76,6 +80,7 @@ jobs:
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$out"
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
           ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}' -Subsystem Windows
+          ./scripts/Build-MtsgQuic.ps1 -OutputDir $out -Architecture '${{ matrix.arch }}'
           $cli = Join-Path $out 'cli'
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:CliBuild=true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$cli"
           if ($LASTEXITCODE -ne 0) { throw "CLI publish failed: $LASTEXITCODE" }
@@ -111,6 +116,10 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/mtsg-quic/go.mod
+          cache: false
       - name: Publish and verify executable architecture
         shell: pwsh
         run: |
@@ -119,6 +128,7 @@ jobs:
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$out"
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
           ./scripts/Verify-PeArchitecture.ps1 -Path (Join-Path $out 'MS-SFTP.exe') -Architecture '${{ matrix.arch }}' -Subsystem Windows
+          ./scripts/Build-MtsgQuic.ps1 -OutputDir $out -Architecture '${{ matrix.arch }}'
           $cli = Join-Path $out 'cli'
           dotnet publish MS-SFTP.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:CliBuild=true -p:PlatformTarget=${{ matrix.arch }} -p:PublishSingleFile=false -p:PublishTrimmed=false -o "$cli"
           if ($LASTEXITCODE -ne 0) { throw "CLI publish failed: $LASTEXITCODE" }

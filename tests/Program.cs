@@ -653,7 +653,7 @@ internal static class Program
     {
         foreach(string asset in new[]{"index.html","app.js","app.css","i18n.json","favicon.svg","icon.png"})using(var stream=EmbeddedWeb.Open(asset))Check(stream.Length>0,asset);
         Reject<IOException>(()=>EmbeddedWeb.Open("../MainForm.cs"));
-        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.2.1 已啟動").Contains("1.8.2.1"),locale); }
+        foreach(string locale in new[]{"zh-TW","en-GB","ja-JP","ca-ES"}) { I18n.Set(root,locale); Check(I18n.T("MS SFTP v1.8.3.2 已啟動").Contains("1.8.3.2"),locale); }
         I18n.Set(root,"zh-TW");
     }
     static void SavedProfiles()

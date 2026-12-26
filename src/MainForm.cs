@@ -58,7 +58,7 @@ internal sealed partial class MainForm : GlassForm
         windowSnap=new WindowSnapManager(()=>nativeExportInProgress||closing,
             f=>{if(ReferenceEquals(f,this))autoFitConsole=false;});
         windowSnap.Attach(this);
-        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.2.1";
+        Text = "MS SFTP · Multi-Stream SFTP Client v1.8.3.2";
         Icon = AppIcon;
         Width = 940; Height = 285; MinimumSize = new Size(530, 220); StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(view);ActiveControl=view;
@@ -380,7 +380,7 @@ internal sealed partial class MainForm : GlassForm
             var action = Str(e,"action");
             if(!AllowedAction(id,action)){Log(I18n.F("已拒絕未授權的介面操作：{0}",id),"warn");return;}
             if(e.TryGetProperty("paths",out var requested)&& (requested.ValueKind!=JsonValueKind.Array||requested.GetArrayLength()>4096))throw new IOException(I18n.T("選取檔案數超過安全限制。"));
-            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.2.1 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
+            if(action=="ready") { if(!readyWindows.Add(id)) return; if(id=="connection") {Log(I18n.T("MS SFTP v1.8.3.2 已啟動")); State(); try{LoadLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));}catch(Exception ex){Log(ex.Message,"error");} PublishWindows();} Replay(id); return; }
             if(exitRequested)return;
             if(nativeExportInProgress){
                 if(action=="externalDrop"&&id=="remote"&&activeNativeSide=="local")AcceptInternalNativeDrop(id,WantsMove(e));
@@ -611,7 +611,7 @@ internal sealed partial class MainForm : GlassForm
         SetBusy(true); RemoteConnection? candidate=null;
         try {
         if(p.Protocol is "ftp" or "http") if(MessageBox.Show(this,I18n.T("此協定不加密傳輸，帳密及檔案可能被讀取。仍要連線？"),I18n.T("未加密連線"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        candidate=await Task.Run(()=>RemoteConnection.Create(p));var result=await Task.Run(()=>candidate.List("/"));CheckPaneBudget(result.Entries);alternate=candidate;candidate=null;SetRemote(result);SaveLogin(p,remember);Send("clearPassword",new{});Log(I18n.F("已連線：{0} · {1}", p.Protocol, p.Host),"ok");}
+        candidate=await Task.Run(()=>RemoteConnection.Create(p));var result=await Task.Run(()=>candidate.List("/"));CheckPaneBudget(result.Entries);alternate=candidate;candidate=null;SetRemote(result);SaveLogin(p,remember);Send("clearPassword",new{});Log(I18n.F("已連線：{0} · {1}", p.Protocol, p.Host),"ok");if(alternate is MtsgRemote mtsg)Log(mtsg.Backend);}
         finally {candidate?.Dispose();SetBusy(false);}
     }
     async Task NavigateRemote(string path)

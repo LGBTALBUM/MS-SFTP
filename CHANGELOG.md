@@ -1,3 +1,20 @@
+## 1.8.3.2 — Maintenance update
+
+- Hide the disabled SMB option from the protocol menu while preserving saved profile recognition.
+- Fix QUIC helper architecture detection in Windows PowerShell 5.1.
+
+## 1.8.3.1 — Windows 10 MTSG QUIC compatibility preview
+
+- Optional user-mode Go/quic-go HTTP/3 helper when native Windows QUIC is unavailable; no TCP fallback, drivers, UAC, DNS or route changes.
+- TLS SHA-256 pin and validity checks, bearer token via private stdin, bounded streaming over inherited pipes; no local listener.
+- Release builds include architecture-matched helper; manual development builds can use scripts/Build-MtsgQuic.ps1.
+
+## 1.8.3.0 — MTSG QUIC preview
+
+- Add MTSG v1 GUI direct HTTP/3 connection with explicit TLS certificate pin and data-only token.
+- Support flat file listing, single-file upload/download and bounded preview; require server-confirmed upload SHA-256. No overwrite, folders, TCP downgrade, proxy, or system network changes.
+- Keep existing Windows installation baseline; QUIC requires a compatible newer runtime.
+
 ## 1.8.2.1 — Security hotfix
 - Remove the legacy elevated network adapter broker and all GUI cleanup entry points; diagnostics remain experimental and read-only.
 - Temporarily disable SMB and reject UNC/network drive paths in local file checks. Refuse elevated GUI startup.
